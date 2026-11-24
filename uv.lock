@@ -3412,7 +3412,6 @@ source = { editable = "." }
 dependencies = [
     { name = "dask" },
     { name = "duckdb" },
-    { name = "geopandas" },
     { name = "h5py" },
     { name = "hf-simulation" },
     { name = "im-calculation" },
@@ -3472,7 +3471,6 @@ requires-dist = [
     { name = "dask" },
     { name = "deptry", marker = "extra == 'dev'" },
     { name = "duckdb", specifier = "<2" },
-    { name = "geopandas" },
     { name = "h5py", specifier = ">=3.15.1" },
     { name = "hf-simulation", specifier = ">=2026.12.1" },
     { name = "hypothesis", extras = ["numpy"], marker = "extra == 'test'", specifier = ">=6.0.0" },

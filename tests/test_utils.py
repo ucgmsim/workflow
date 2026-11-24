@@ -1,14 +1,15 @@
 import hashlib
-import io
 import os
 from unittest.mock import Mock, patch
 
 import geopandas as gpd
+import numpy as np
 import pytest
 import shapely
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
+from qcore import coordinates
 from workflow import utils
 
 
@@ -49,10 +50,22 @@ def test_raises_when_no_cpu_info() -> None:
         utils.get_available_cores()
 
 
-@pytest.mark.slow
-def test_read_nz_coastline() -> None:
-    gdf = utils.read_nz_coastline()
-    assert isinstance(gdf, gpd.GeoDataFrame)
+@pytest.mark.parametrize(
+    ("lat", "lon", "on_land"),
+    [
+        (-43.53, 172.63, True),  # Christchurch
+        (-41.29, 174.78, True),  # Wellington
+        (-46.90, 168.13, True),  # Oban, Stewart Island
+        (-42.00, 168.00, False),  # Tasman Sea
+        (-50.70, 166.10, False),  # Auckland Islands (subantarctic, clipped out)
+    ],
+)
+def test_get_nz_outline_polygon_real_coastline(
+    lat: float, lon: float, on_land: bool
+) -> None:
+    """The outline is in qcore's NZTM (northing, easting) frame and covers NZ."""
+    point = shapely.Point(coordinates.wgs_depth_to_nztm(np.array([lat, lon])))
+    assert shapely.contains(utils.get_nz_outline_polygon(), point) == on_land
 
 
 def make_square(x: float, y: float, size: float) -> shapely.Polygon:
@@ -62,29 +75,17 @@ def make_square(x: float, y: float, size: float) -> shapely.Polygon:
     )
 
 
-def test_get_nz_outline_polygon_selects_two_largest() -> None:
-    # Create dummy polygon outlines with different sizes
-    x = 5180826
-    y = 1567688
-    x2 = x + 1000
-    x3 = x + 2000
-    line1_nztm = shapely.box(x, y, x + 100, y + 100).exterior
-    line2_nztm = shapely.box(x2, y, x2 + 200, y + 100).exterior
-    line3_nztm = shapely.box(x3, y, x3 + 400, y + 100).exterior
-
-    outlines_nztm = [line1_nztm, line2_nztm, line3_nztm]
-    dummy_gdf = gpd.GeoDataFrame(geometry=outlines_nztm, crs="2193")
-    dummy_gdf = dummy_gdf.to_crs("4326")
-
-    with patch("workflow.utils.read_nz_coastline", return_value=dummy_gdf):
+def test_get_nz_outline_polygon_swaps_to_northing_easting() -> None:
+    """region_geo returns (easting, northing); the outline is (northing, easting)."""
+    easting, northing = 1567688, 5180826
+    island = make_square(easting, northing, 1000)
+    other = make_square(easting + 5000, northing, 2000)
+    coast = gpd.GeoDataFrame(geometry=[island, other], crs="EPSG:2193")
+    with patch("region_geo.get_coastline", return_value=coast) as get_coastline:
         result = utils.get_nz_outline_polygon()
-
-    expected_union = shapely.union(
-        shapely.Polygon(line2_nztm.coords), shapely.Polygon(line3_nztm.coords)
-    ).simplify(100)
-    expected_union = shapely.transform(expected_union, lambda x: x[:, ::-1])
-    # Check the result is equal to the union of the two largest polygons
-    assert shapely.area(shapely.symmetric_difference(result, expected_union)) < 1e-4
+    get_coastline.assert_called_once_with(bbox=utils.NZ_MAINLAND_BBOX, crs="EPSG:2193")
+    expected = shapely.transform(shapely.union(island, other), lambda c: c[:, ::-1])
+    assert shapely.area(shapely.symmetric_difference(result, expected)) < 1e-6
 
 
 def test_dict_zip_basic_two_dicts() -> None:
@@ -208,22 +209,18 @@ def test_get_nz_outline_polygon_simplify_tolerance_is_100m(bumped_island: str) -
     A tolerance of even 101 m would remove the bump and shrink the outline by
     at least half a square kilometre.
     """
-    x = 5180826
-    y = 1567688
-    # The larger polygon is treated as the South Island.
+    x = 1567688
+    y = 5180826
     south = _bumped_rectangle(
         x, y, 20000, 10000, 100.5 if bumped_island == "south" else 0
     )
     north = _bumped_rectangle(
         x + 50000, y, 10000, 10000, 100.5 if bumped_island == "north" else 0
     )
-    # A third, smaller island that must be dropped.
-    tiny = shapely.box(x + 100000, y, x + 100500, y + 500).exterior
-
-    dummy_gdf = gpd.GeoDataFrame(geometry=[tiny, north, south], crs="2193").to_crs(
-        "4326"
+    coast = gpd.GeoDataFrame(
+        geometry=[shapely.Polygon(south), shapely.Polygon(north)], crs="EPSG:2193"
     )
-    with patch("workflow.utils.read_nz_coastline", return_value=dummy_gdf):
+    with patch("region_geo.get_coastline", return_value=coast):
         result = utils.get_nz_outline_polygon()
 
     expected = shapely.union(
@@ -321,26 +318,3 @@ def test_stable_hash_known_values() -> None:
     """Pin exact outputs so hashes stay stable across releases."""
     assert utils.stable_hash("") == 309448485
     assert utils.stable_hash("realisation") == 1579675602
-
-
-GMT_TRIANGLE = b"""# @VGMT1.0 @GPOLYGON
-# @R170/171/-42/-41
-# FEATURE_DATA
->
-170 -42
-171 -42
-171 -41
-170 -42
-"""
-
-
-def test_read_nz_coastline_parses_downloaded_gmt() -> None:
-    """The downloaded GMT bytes are parsed into a GeoDataFrame of polygons."""
-    source = io.BytesIO(GMT_TRIANGLE)
-    with patch("urllib.request.urlopen", return_value=source) as urlopen:
-        gdf = utils.read_nz_coastline()
-    urlopen.assert_called_once_with(utils.NZ_COASTLINE_URL)
-    assert len(gdf) == 1
-    assert gdf.geometry.iloc[0].equals(
-        shapely.Polygon([(170, -42), (171, -42), (171, -41)])
-    )

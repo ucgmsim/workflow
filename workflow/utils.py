@@ -2,63 +2,42 @@
 
 import hashlib
 import os
-import tempfile
-import urllib.request
 from collections.abc import Mapping
 from typing import Any, overload
 
-import geopandas as gpd
-import numpy as np
 import psutil
 import shapely
-from shapely import Geometry, Polygon, geometry
+from shapely import Geometry
 
-from qcore import coordinates
+import region_geo
 
-NZ_COASTLINE_URL = "https://www.dropbox.com/scl/fi/zkohh794y0s2189t7b1hi/NZ.gmt?rlkey=02011f4morc4toutt9nzojrw1&st=vpz2ri8x&dl=1"
-
-
-def read_nz_coastline() -> gpd.GeoDataFrame:
-    """Read the New Zealand coastline from NZ.gmt file.
-
-    Returns
-    -------
-    gpd.GeoDataFrame
-        The geodataframe representing the NZ coastline.
-    """
-    with (
-        tempfile.NamedTemporaryFile(mode="wb", suffix=".gmt") as f,
-        urllib.request.urlopen(NZ_COASTLINE_URL) as source,
-    ):
-        f.write(source.read())
-        f.flush()
-        return gpd.read_file(f.name)
+# (min lon, min lat, max lon, max lat) around the North, South and Stewart
+# Islands and their nearshore islands. Excludes the subantarctic islands
+# (Snares, Auckland, Campbell, Antipodes, Bounty), which region_geo does not
+# treat as outlying.
+NZ_MAINLAND_BBOX = (166.0, -47.5, 179.0, -34.0)
 
 
 def get_nz_outline_polygon() -> Geometry:
     """Get the outline polygon of New Zealand.
 
+    The land comes from region_geo (LINZ 1:50k coastline) clipped to
+    ``NZ_MAINLAND_BBOX``, with each island simplified with a 100 m
+    tolerance.
+
     Returns
     -------
-    Polygon
-        The outline polygon of New Zealand.
+    Geometry
+        The land area of New Zealand in NZTM, with coordinates ordered
+        (northing, easting) to match ``qcore.coordinates.wgs_depth_to_nztm``.
     """
-
-    gpd_df = read_nz_coastline()
-    island_polygons = [
-        Polygon(
-            coordinates.wgs_depth_to_nztm(
-                np.array(geometry.mapping(island)["coordinates"])[:, ::-1]
-            )
-        )
-        for island in gpd_df.geometry
-    ]
-    south_island, north_island = sorted(
-        island_polygons, key=lambda island: island.area, reverse=True
-    )[:2]
-    south_island = south_island.simplify(100)
-    north_island = north_island.simplify(100)
-    return shapely.union(south_island, north_island)
+    islands = region_geo.get_coastline(
+        bbox=NZ_MAINLAND_BBOX, crs="EPSG:2193"
+    ).geometry.to_numpy()
+    # Simplifying before the union is several times faster than after it.
+    land = shapely.union_all(shapely.simplify(islands, 100))
+    # EPSG:2193 geometries are (easting, northing); qcore uses (northing, easting).
+    return shapely.transform(land, lambda coords: coords[:, ::-1])
 
 
 def get_available_cores() -> int:
