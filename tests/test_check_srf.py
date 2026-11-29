@@ -5,10 +5,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 import srf
+import structlog
+import structlog.testing
 import typer
 
 from source_modelling import moment
 from source_modelling.magnitude_scaling import BoldM
+from workflow import log_utils
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import Magnitudes, RealisationMetadata, VelocityModel1D
 from workflow.scripts import check_srf
@@ -205,3 +208,37 @@ def test_non_planar_srf_passes(tmp_path: Path) -> None:
     )
 
     check_srf.check_srf(realisation_ffp, srf_ffp)
+
+
+def test_longitude_out_of_bounds_logs_lon_range(tmp_path: Path) -> None:
+    """An out-of-bounds longitude is logged under ``lon_range``, not ``lat_range``."""
+    realisation_ffp = tmp_path / "realisation.json"
+    _write_realisation(realisation_ffp)
+
+    with structlog.testing.capture_logs() as logs, pytest.raises(typer.Exit):
+        _check(realisation_ffp, _points(_slip_for_magnitude(_mu_1d()), lon=200.0))
+
+    (record,) = [
+        log for log in logs if log["event"] == "SRF Longitude values out of bounds"
+    ]
+    assert record["lon_range"] == (200.0, 200.0)
+    assert "lat_range" not in record
+
+
+def test_logger_uses_module_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """check-srf logs to a logger named after its module, not ``"__name__"``."""
+    realisation_ffp = tmp_path / "realisation.json"
+    _write_realisation(realisation_ffp)
+    names = []
+    get_logger = log_utils.get_logger
+
+    def recording_get_logger(name: str) -> structlog.BoundLogger:
+        names.append(name)
+        return get_logger(name)
+
+    monkeypatch.setattr(log_utils, "get_logger", recording_get_logger)
+    _check(realisation_ffp, _points(_slip_for_magnitude(_mu_1d())))
+
+    assert set(names) == {check_srf.__name__}

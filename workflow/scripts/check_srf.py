@@ -122,7 +122,7 @@ def check_srf(
     srf_magnitude = moment.moment_to_magnitude(
         moment.dyne_cm_to_newton_metre(srf_moment_dyne_cm), bold_m=True
     )
-    logger = log_utils.get_logger("__name__")
+    logger = log_utils.get_logger(__name__)
 
     columns = (getattr(points, field.name) for field in dataclasses.fields(points))
     if any(np.isnan(column).any() for column in columns if column is not None):
@@ -150,7 +150,7 @@ def check_srf(
     if (np.abs(points.lon) > 180).any():
         logger.error(
             "SRF Longitude values out of bounds",
-            lat_range=(points.lon.min(), points.lon.max()),
+            lon_range=(points.lon.min(), points.lon.max()),
         )
         raise typer.Exit(code=1)
 
