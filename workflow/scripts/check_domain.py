@@ -75,11 +75,11 @@ def check_domain(
         logger.error("SRF is outside the boundary of the domain")
         raise typer.Exit(code=1)
 
-    hausdorf_distance = shapely.hausdorff_distance(srf_geometry, domain.domain.polygon)
-    if hausdorf_distance < 1000:
+    closest_distance = shapely.distance(srf_geometry, domain.domain.polygon.exterior)
+    if closest_distance < 1000:
         logger.warning(
             "SRF geometry is close the edge of the domain. This could indicate a patch outside the domain, but may not be an error in its own right.",
-            closest_distance=hausdorf_distance,
+            closest_distance=closest_distance,
         )
         raise typer.Exit(code=1)
 
