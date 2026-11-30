@@ -344,9 +344,9 @@ def quantise_array(waveform_data: WaveformArray, scale: float) -> QuantisedArray
     scaled = waveform_data / scale
     bounds = np.iinfo(np.uint16)
     max_bound = bounds.max
-    np.nan_to_num(scaled, nan=max_bound, copy=False)
     np.clip(scaled, 0, max_bound - 1, out=scaled)
     np.round(scaled, out=scaled)
+    np.nan_to_num(scaled, nan=max_bound, copy=False)
     return scaled.astype(np.uint16)
 
 
