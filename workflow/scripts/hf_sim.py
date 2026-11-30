@@ -84,8 +84,8 @@ def _build_config(
 ) -> HfConfig:
     """Translate the realisation's configuration into the simulation's.
 
-    The realisation carries `stress_drop_bars` as a run-wide constant, but the simulation
-    takes it per subfault. It is left out here: the stress parameter comes from the slip
+    The realisation carries `stress_drop_bars` as a constant or a depth profile, but the
+    simulation takes it per subfault. It is left out here: the stress parameter comes from the slip
     model `generate-stoch` writes.
     """
     source: dict[str, Any] = _without(hf_config.source, "stress_drop_bars") | {

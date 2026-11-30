@@ -1649,9 +1649,10 @@ tectonic:
           coefficient_of_variation: 0.85
       hf:
         source:
-          # 1 + 0.125 D MPa, capped at 8.5 MPa.
+          # 1 + 0.125 D MPa, capped at 8.5 MPa, with D each subfault's own depth:
+          # `depth_km` is kept as a profile, which generate-stoch evaluates.
           stress_drop_bars:
-            centroid_depth_km: [0.0, 60.0]
+            depth_km: [0.0, 60.0]
             values: [10.0, 85.0]
   slab:
     scaling_relation: contreras_slab2020  # Contreras (2022)
@@ -1671,7 +1672,7 @@ tectonic:
             values: [1.1, 0.66]
       hf:
         source:
-          # 5 + 0.2 D MPa, capped at 35 MPa.
+          # 5 + 0.2 D MPa, capped at 35 MPa, at each subfault's depth as above.
           stress_drop_bars:
-            centroid_depth_km: [0.0, 150.0]
+            depth_km: [0.0, 150.0]
             values: [50.0, 350.0]

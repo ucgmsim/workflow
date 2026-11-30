@@ -35,7 +35,7 @@ See the output of `generate-stoch --help` or `workflow.scripts.generate_stoch`.
 
 import math
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 import scipy.sparse as sp
@@ -183,7 +183,7 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> float:
 
 
 def convert_srf_to_stoch(
-    srf_file: SrfFile, dx: float, dy: float, stress_drop_bars: float
+    srf_file: SrfFile, dx: float, dy: float, stress_drop_bars: float | dict[str, Any]
 ) -> xr.DataTree:
     """Down-sample an SRF file into a stoch slip model by box-averaging slip, tinit and rise.
 
@@ -195,8 +195,10 @@ def convert_srf_to_stoch(
         The desired strike-resolution for the output slip model.
     dy : float
         The desired dip-resolution for the output slip model.
-    stress_drop_bars : float
-        The stress parameter given to every subfault.
+    stress_drop_bars : float or dict
+        The stress parameter given to every subfault, or a profile of it
+        (``depth_km`` and ``values``) interpolated at each subfault's depth and
+        held constant beyond its ends.
 
     Returns
     -------
@@ -241,6 +243,16 @@ def convert_srf_to_stoch(
         dims = ("dip", "strike")
         # The plane geometry at full precision, which the stoch text format rounded.
         geometry = srf_file.header.iloc[i]
+        dip_km = (np.arange(ny) + 0.5) * dy
+        if isinstance(stress_drop_bars, dict):
+            depth_km = float(geometry["dtop"]) + dip_km * np.sin(
+                np.radians(float(geometry["dip"]))
+            )
+            stress_drop = np.interp(
+                depth_km, stress_drop_bars["depth_km"], stress_drop_bars["values"]
+            )
+        else:
+            stress_drop = np.full(ny, stress_drop_bars)
         planes[f"plane_{i}"] = xr.Dataset(
             {
                 "slip": (dims, slip_grid, {"units": "cm"}),
@@ -248,7 +260,7 @@ def convert_srf_to_stoch(
                 "rupture_time": (dims, trup_grid, {"units": "s"}),
                 "stress_drop": (
                     dims,
-                    np.full((ny, nx), stress_drop_bars, np.float32),
+                    np.tile(stress_drop[:, np.newaxis], (1, nx)).astype(np.float32),
                     {"units": "bar"},
                 ),
             },
@@ -259,7 +271,7 @@ def convert_srf_to_stoch(
                     (np.arange(nx) + 0.5 - nx / 2) * dx,
                     {"units": "km"},
                 ),
-                "dip": ("dip", (np.arange(ny) + 0.5) * dy, {"units": "km"}),
+                "dip": ("dip", dip_km, {"units": "km"}),
             },
             attrs={
                 "longitude": float(geometry["elon"]),
@@ -419,7 +431,6 @@ def generate_stoch(
         stoch_config.stoch_min_dy,
         stoch_config.stoch_max_dy,
     )
-    # The realisation has one stress parameter for the whole rupture, for now.
     stoch = convert_srf_to_stoch(srf_file, dx, dy, hf_config.source["stress_drop_bars"])
     stoch.to_netcdf(stoch_ffp, engine="h5netcdf")
 

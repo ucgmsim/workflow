@@ -1173,8 +1173,12 @@ HF_CONFIG_SCHEMA = Schema(
             "source",
             description="The earthquake source: radiation strength and rupture speed",
         ): {
-            Literal("stress_drop_bars", description="Brune stress parameter"): And(
-                NUMBER, _is_positive
+            Literal(
+                "stress_drop_bars",
+                description="Brune stress parameter: one value, or a profile interpolated at each subfault's depth",
+            ): Or(
+                And(NUMBER, _is_positive),
+                {"depth_km": [NUMBER], "values": [And(NUMBER, _is_positive)]},
             ),
             Literal(
                 "corner_frequency_constant", description="c0 of Graves & Pitarka eq. 13"

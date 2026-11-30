@@ -1348,7 +1348,8 @@ class HFConfig(RealisationConfiguration):
 
     One field here is not in that class at all: `source.stress_drop_bars`. The
     simulation takes the stress parameter per subfault; the realisation keeps one value,
-    and `generate-stoch` fills every subfault's stress parameter with it. The per-station
+    or a profile of it with depth (`depth_km` and `values`), and `generate-stoch` gives
+    every subfault the value at its own depth. The per-station
     `kappa_s` and `q_frequency_exponent` are site parameters, read from the site table
     (see `workflow.sites`).
     """

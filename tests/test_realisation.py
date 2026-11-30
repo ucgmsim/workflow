@@ -1240,7 +1240,10 @@ def test_defaults_are_read_with_source_overrides(tmp_path: Path) -> None:
     )
 
     default_hf = realisations.HFConfig.read_from_defaults(version)
-    assert hf.source == {**default_hf.source, "stress_drop_bars": pytest.approx(150.0)}
+    assert hf.source == {
+        **default_hf.source,
+        "stress_drop_bars": {"depth_km": [0.0, 150.0], "values": [50.0, 350.0]},
+    }
     assert hf.path == default_hf.path
     assert rupture_velocity.rvfrac == 0.9
     assert rupture_velocity.shallow_depth == 6.5

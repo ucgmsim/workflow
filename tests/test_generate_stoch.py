@@ -251,6 +251,24 @@ def test_convert_srf_to_stoch_preserves_moment(
     )
 
 
+def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
+    synthetic_srf: SrfFile,
+) -> None:
+    """A stress parameter profile is interpolated at each subfault's own depth."""
+    dx = dy = 0.5
+    profile = {"depth_km": [1.0, 3.0], "values": [10.0, 90.0]}
+    stoch_file = convert_srf_to_stoch(synthetic_srf, dx, dy, profile)
+    for i, plane in enumerate(planes(stoch_file)):
+        header = synthetic_srf.header.iloc[i]
+        depth = header["dtop"] + plane["dip"].values * np.sin(np.radians(header["dip"]))
+        expected = np.clip(10.0 + 40.0 * (depth - 1.0), 10.0, 90.0)
+        assert plane.stress_drop.values == pytest.approx(
+            np.tile(expected[:, np.newaxis], (1, plane.sizes["strike"])), rel=1e-6
+        )
+    # The profile must vary across some plane for this to test anything.
+    assert any(np.ptp(plane.stress_drop.values) > 0 for plane in planes(stoch_file))
+
+
 def test_convert_srf_to_stoch_preserves_uniform_slip(synthetic_srf: SrfFile) -> None:
     """A uniform slip distribution down-samples to the same uniform slip."""
     dx = dy = 2.0
