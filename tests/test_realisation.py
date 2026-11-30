@@ -1154,7 +1154,10 @@ def test_sw4_parameters(tmp_path: Path) -> None:
     assert realisations.SW4Parameters.read_from_realisation(realisation_path) == sw4
 
 
-def test_sources(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "default_overrides", [{}, {"hf": {"source": {"stress_drop_bars": 35.0}}}]
+)
+def test_sources(tmp_path: Path, default_overrides: dict) -> None:
     source_json = {
         "sources": {
             "source_geometries": {
@@ -1186,11 +1189,14 @@ def test_sources(tmp_path: Path) -> None:
             }
         }
     }
+    if default_overrides:
+        source_json["sources"]["default_overrides"] = default_overrides
     realisation_ffp = tmp_path / "realisation_expected.json"
     with open(realisation_ffp, "w") as f:
         json.dump(source_json, f)
 
     sources = SourceConfig.read_from_realisation(realisation_ffp)
+    assert sources.default_overrides == default_overrides
     realisation_generated_ffp = tmp_path / "realisation_generated.json"
     sources.write_to_realisation(realisation_generated_ffp)
 
@@ -1199,6 +1205,56 @@ def test_sources(tmp_path: Path) -> None:
         open(realisation_generated_ffp, "r") as f_new,
     ):
         assert json.load(f_old) == json.load(f_new)
+
+
+def _slab_source(tmp_path: Path, overrides: dict) -> Path:
+    realisation_ffp = tmp_path / "realisation.json"
+    point = realisations.sources.Point.from_lat_lon_depth(
+        np.array([-42.0, 173.0, 50000.0]),
+        length_m=1000.0,
+        width_m=1000.0,
+        strike=0.0,
+        dip=45.0,
+        dip_dir=90.0,
+    )
+    SourceConfig(
+        source_geometries={"slab": point}, default_overrides=overrides
+    ).write_to_realisation(realisation_ffp)
+    return realisation_ffp
+
+
+def test_defaults_are_read_with_source_overrides(tmp_path: Path) -> None:
+    version = defaults.DefaultsVersion.v26_7_1Hz
+    realisation_ffp = _slab_source(
+        tmp_path, defaults.source_overrides(version, "slab", 50.0)
+    )
+
+    hf = realisations.HFConfig.read_from_realisation_or_defaults(
+        realisation_ffp, version
+    )
+    rupture_velocity = realisations.RuptureVelocity.read_from_realisation_or_defaults(
+        realisation_ffp, version
+    )
+    bb = realisations.BroadbandParameters.read_from_realisation_or_defaults(
+        realisation_ffp, version
+    )
+
+    default_hf = realisations.HFConfig.read_from_defaults(version)
+    assert hf.source == {**default_hf.source, "stress_drop_bars": pytest.approx(150.0)}
+    assert hf.path == default_hf.path
+    assert rupture_velocity.rvfrac == 0.9
+    assert rupture_velocity.shallow_depth == 6.5
+    assert bb == realisations.BroadbandParameters.read_from_defaults(version)
+    # The overridden sections are written back as read.
+    assert realisations.HFConfig.read_from_realisation(realisation_ffp) == hf
+
+
+def test_bad_source_override_fails_validation(tmp_path: Path) -> None:
+    realisation_ffp = _slab_source(tmp_path, {"rupture_velocity": {"rvfrac": -1.0}})
+    with pytest.raises(schema.SchemaError):
+        realisations.RuptureVelocity.read_from_realisation_or_defaults(
+            realisation_ffp, defaults.DefaultsVersion.v26_7_1Hz
+        )
 
 
 EMOD3D_VERSIONS = [

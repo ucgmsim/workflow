@@ -591,3 +591,35 @@ def test_srf_carries_the_velocity_model(
     np.testing.assert_allclose(points["vs"] / 100.0, expected["vs"], rtol=1e-3)
     np.testing.assert_allclose(points["den"], expected["rho"] / 1000.0, rtol=1e-3)
     assert points["vs"].nunique() > 1
+
+
+def test_slab_source_overrides_reach_the_generator(tmp_path: Path) -> None:
+    """A slab source's rise-time and rupture-speed defaults pass the generator's reader."""
+    realisation_ffp = tmp_path / "realisation.json"
+    point = _point(50000.0)
+    for config in (
+        RealisationMetadata(
+            name="test", version="1", tag="test", defaults_version=VERSION
+        ),
+        SourceConfig(
+            source_geometries={"point": point},
+            default_overrides=defaults.source_overrides(VERSION, "slab", 50.0),
+        ),
+        RupturePropagationConfig(
+            rupture_causality_tree={"point": None},
+            jump_points={},
+            hypocentre=np.array([0.5, 0.5]),
+        ),
+        Magnitudes(magnitudes={"point": BoldM(6.0)}),
+        Rakes(rakes={"point": 90.0}),
+    ):
+        config.write_to_realisation(realisation_ffp)
+    rupture_path = tmp_path / "rupture.toml"
+
+    generate_rupture.write_rupture_input(
+        realisation_ffp, tmp_path / "faults.geojson", rupture_path
+    )
+
+    config = rupture_config.load(rupture_path)
+    assert config.rise.slip_coefficient == pytest.approx(1.1 - 0.44 * 20 / 120)
+    assert RuptureVelocity.read_from_realisation(realisation_ffp).rvfrac == 0.9

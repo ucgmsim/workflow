@@ -8,6 +8,7 @@ node) should be done outside this module. This is to avoid having this
 module become an "everything" module.
 """
 
+import contextlib
 import dataclasses
 import datetime
 import json
@@ -32,7 +33,7 @@ from source_modelling import moment, sources
 from source_modelling.magnitude_scaling import BoldM
 from source_modelling.rupture_propagation import JumpPair
 from source_modelling.sources import IsSource
-from workflow import defaults, schemas
+from workflow import defaults, schemas, utils
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 
@@ -175,13 +176,19 @@ class RealisationConfiguration(ABC):
         return cls.from_dict(realisation_config[cls._config_key])
 
     @classmethod
-    def read_from_defaults(cls, defaults_version: DefaultsVersion) -> Self:
+    def read_from_defaults(
+        cls,
+        defaults_version: DefaultsVersion,
+        overrides: dict[str, Any] | None = None,
+    ) -> Self:
         """Read default values for this configuration.
 
         Parameters
         ----------
         defaults_version : DefaultsVersion
             The default parameter version to load with.
+        overrides : dict[str, Any], optional
+            Values merged over the defaults before they are validated.
 
         Returns
         -------
@@ -201,6 +208,7 @@ class RealisationConfiguration(ABC):
             raise RealisationParseError(
                 f"No {cls._config_key} in defaults configuration"
             )
+        utils.merge_dictionaries(default_config[cls._config_key], overrides or {})
         return cls.from_dict(default_config[cls._config_key])
 
     @classmethod
@@ -208,6 +216,8 @@ class RealisationConfiguration(ABC):
         cls, realisation_ffp: Path | str, defaults_version: DefaultsVersion
     ) -> Self:
         """Read configuration from realisation, or read from defaults and write to realisation.
+
+        Defaults are overridden by the realisation's `SourceConfig.default_overrides`.
 
         Parameters
         ----------
@@ -234,7 +244,14 @@ class RealisationConfiguration(ABC):
         try:
             return cls.read_from_realisation(realisation_ffp)
         except (RealisationParseError, FileNotFoundError):
-            default_config = cls.read_from_defaults(defaults_version)
+            overrides: dict[str, dict[str, Any]] = {}
+            with contextlib.suppress(RealisationParseError, FileNotFoundError):
+                overrides = SourceConfig.read_from_realisation(
+                    realisation_ffp
+                ).default_overrides
+            default_config = cls.read_from_defaults(
+                defaults_version, overrides.get(cls._config_key)
+            )
             default_config.write_to_realisation(realisation_ffp)
             return default_config
 
@@ -376,10 +393,22 @@ class SourceConfig(RealisationConfiguration):
 
     source_geometries: dict[str, IsSource]
     """Dictionary mapping source names to their definitions."""
+    default_overrides: dict[str, dict[str, Any]] = dataclasses.field(
+        default_factory=dict
+    )
+    """Default values the source sets for other sections, keyed by section.
+
+    Merged over the defaults wherever a section falls back to them, so that, e.g., a
+    subduction source's stress drop reaches `generate-stoch` without it knowing the
+    tectonic type. See `defaults.source_overrides`.
+    """
 
     def to_dict(self) -> dict[str, Any]:
         """
         Convert the object to a dictionary representation.
+
+        `default_overrides` is left out when empty, so realisations written before it
+        existed read and write unchanged.
 
         Returns
         -------
@@ -408,7 +437,10 @@ class SourceConfig(RealisationConfiguration):
                     "type": "fault",
                     "corners": to_name_coordinate_dictionary(geometry.corners),
                 }
-        return {"source_geometries": config_dict}
+        source_dict: dict[str, Any] = {"source_geometries": config_dict}
+        if self.default_overrides:
+            source_dict["default_overrides"] = self.default_overrides
+        return source_dict
 
 
 @dataclasses.dataclass

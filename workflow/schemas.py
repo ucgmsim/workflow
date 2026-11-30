@@ -383,7 +383,15 @@ FAULT_SCHEMA = Schema(
 
 
 SOURCE_SCHEMA = Schema(
-    {"source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)}}
+    {
+        "source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)},
+        Optional(
+            Literal(
+                "default_overrides",
+                description="Default values the source sets for other sections, keyed by section",
+            )
+        ): {str: {str: object}},
+    }
 )
 
 
