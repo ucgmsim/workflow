@@ -228,3 +228,58 @@ def test_bounding_box_for_sub_square_metre_geometry(axis_aligned: bool) -> None:
         box.bounds, [[0.0, 0.0], [0.0, 0.5], [0.5, 0.5], [0.5, 0.0]], atol=1e-12
     )
     assert box.area == pytest.approx(0.25e-6)
+
+
+# Diagonal boxes whose two bottom-left candidates tie in exact arithmetic but
+# not in floating point. Which corner wins depends on how the centring is
+# rounded: subtracting the per-axis mean (as upstream does) and subtracting a
+# single overall mean pick different corners here, giving a box rotated by 90°.
+FLOAT_TIE_CASES = [
+    (
+        (-39.81544973548697, 169.84751052488025),
+        315.0,
+        100.0,
+        100.0,
+        (45.0, 100.0, 100.0),
+    ),
+    ((-36.305621099885414, 172.6177715609801), 225.0, 50.0, 1.0, (45.0, 50.0, 1.0)),
+    (
+        (-42.5246210009553, 169.00983616819218),
+        315.0,
+        100.0,
+        500.0,
+        (45.0, 500.0, 100.0),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("centroid", "bearing", "extent_x", "extent_y", "expected"), FLOAT_TIE_CASES
+)
+def test_diagonal_float_ties_break_like_velocity_modelling(
+    centroid: tuple[float, float],
+    bearing: float,
+    extent_x: float,
+    extent_y: float,
+    expected: tuple[float, float, float],
+) -> None:
+    """Near-ties for the bottom-left corner resolve exactly as upstream does.
+
+    The bottom-left corner is chosen after centring each axis on its own mean;
+    any other centring rounds differently and can flip the choice, so a
+    realisation would describe a differently oriented (though congruent) box.
+    """
+    box = BoundingBox.from_centroid_bearing_extents(
+        centroid, bearing, extent_x, extent_y
+    )
+    assert (box.bearing, box.extent_x, box.extent_y) == pytest.approx(
+        expected, abs=1e-6
+    )
+    centred = box.bounds - box.bounds.mean(axis=0)
+    assert int(centred.sum(axis=1).argmin()) == 0
+
+    upstream = pytest.importorskip("velocity_modelling.bounding_box")
+    theirs = upstream.BoundingBox.from_centroid_bearing_extents(
+        centroid, bearing, extent_x, extent_y
+    )
+    np.testing.assert_array_equal(box.bounds, theirs.bounds)
