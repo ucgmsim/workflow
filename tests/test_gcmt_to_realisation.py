@@ -1,10 +1,13 @@
+import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
 
 from gm_models.constants import TectType
-from source_modelling import focal_mechanism, sources
+from source_modelling import focal_mechanism, magnitude_scaling, sources
+from workflow import defaults
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import EmpiricalParameters, Rakes, SourceConfig
 from workflow.scripts import gcmt_to_realisation
@@ -115,3 +118,89 @@ def test_gcmt_to_realisation_all_numeric_public_ids(tmp_path: Path) -> None:
         "2103645"
         in SourceConfig.read_from_realisation(realisation_ffp).source_geometries
     )
+
+
+INTERFACE = focal_mechanism.TectonicType.INTERFACE
+CRUSTAL = focal_mechanism.TectonicType.CRUSTAL
+SLAB = focal_mechanism.TectonicType.SLAB
+LEONARD = magnitude_scaling.ScalingRelation.LEONARD2014
+
+
+@pytest.mark.parametrize(
+    ("event_id", "tectonic_type", "scaling_relation", "expected_type", "relation"),
+    [
+        ("2103645", None, None, INTERFACE, "contreras_interface2017"),
+        ("2016p858000", None, None, CRUSTAL, LEONARD),
+        ("2017p795065", None, None, SLAB, "contreras_slab2020"),
+        # An explicit tectonic type drives the overrides too.
+        ("2103645", CRUSTAL, None, CRUSTAL, LEONARD),
+        # An explicit scaling relation wins, and leaves the overrides alone.
+        ("2103645", None, LEONARD, INTERFACE, LEONARD),
+    ],
+)
+def test_gcmt_to_realisation_source_defaults(
+    tmp_path: Path,
+    event_id: str,
+    tectonic_type: focal_mechanism.TectonicType | None,
+    scaling_relation: magnitude_scaling.ScalingRelation | None,
+    expected_type: focal_mechanism.TectonicType,
+    relation: str,
+) -> None:
+    """The tectonic type picks the scaling relation and the source's default overrides."""
+    solutions_ffp = tmp_path / "solutions.csv"
+    SOLUTIONS.to_csv(solutions_ffp, index=False)
+    realisation_ffp = tmp_path / "realisation.json"
+
+    with patch.object(
+        magnitude_scaling,
+        "magnitude_to_length_width",
+        wraps=magnitude_scaling.magnitude_to_length_width,
+    ) as scaling:
+        gcmt_to_realisation.gcmt_to_realisation(
+            event_id,
+            DefaultsVersion.v24_2_2_1,
+            realisation_ffp,
+            gcmt_to_realisation.SourceType.FINITE_FAULT,
+            scaling_relation=scaling_relation,
+            tectonic_type=tectonic_type,
+            solution_origin=solutions_ffp,
+        )
+
+    assert scaling.call_args.args[0] == relation
+    depth_km = SOLUTIONS.loc[SOLUTIONS["PublicID"] == event_id, "CD"].item()
+    assert SourceConfig.read_from_realisation(
+        realisation_ffp
+    ).default_overrides == defaults.source_overrides(
+        DefaultsVersion.v24_2_2_1, expected_type.value, depth_km
+    )
+
+
+def test_crustal_gcmt_realisation_has_no_overrides(tmp_path: Path) -> None:
+    solutions_ffp = tmp_path / "solutions.csv"
+    SOLUTIONS.to_csv(solutions_ffp, index=False)
+    realisation_ffp = tmp_path / "realisation.json"
+
+    gcmt_to_realisation.gcmt_to_realisation(
+        "2016p858000",
+        DefaultsVersion.v24_2_2_1,
+        realisation_ffp,
+        gcmt_to_realisation.SourceType.FINITE_FAULT,
+        solution_origin=solutions_ffp,
+    )
+
+    assert "default_overrides" not in json.loads(realisation_ffp.read_text())["sources"]
+
+
+def test_gcmt_to_realisation_warns_below_scaling_range(tmp_path: Path) -> None:
+    """A slab event below Contreras' magnitude range is extrapolated, with a warning."""
+    solutions_ffp = tmp_path / "solutions.csv"
+    SOLUTIONS.to_csv(solutions_ffp, index=False)
+
+    with pytest.warns(UserWarning, match="out of range"):
+        gcmt_to_realisation.gcmt_to_realisation(
+            "2017p795065",
+            DefaultsVersion.v24_2_2_1,
+            tmp_path / "realisation.json",
+            gcmt_to_realisation.SourceType.FINITE_FAULT,
+            solution_origin=solutions_ffp,
+        )
