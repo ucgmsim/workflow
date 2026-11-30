@@ -5,11 +5,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import schema
 from rich.console import RenderableType
 from typer.testing import CliRunner, Result
 
+from source_modelling import sources
+from workflow import defaults, realisations
 from workflow.defaults import DefaultsVersion
 from workflow.scripts import migrate
 from workflow.scripts.migrate import Action
@@ -549,3 +552,33 @@ def test_check_passes_for_rupture_generation_with_new_keys(tmp_path: Path) -> No
     result = run_cli(path, "--check")
     assert result.exit_code == 0, result.output
     assert read(path) == data
+
+
+def test_source_overrides_are_not_reverted(tmp_path: Path) -> None:
+    """A subduction source's defaults are the ones its realisation migrates to."""
+    path = tmp_path / "realisation.json"
+    point = sources.Point.from_lat_lon_depth(
+        np.array([-42.0, 173.0, 50000.0]),
+        length_m=1000.0,
+        width_m=1000.0,
+        strike=0.0,
+        dip=45.0,
+        dip_dir=90.0,
+    )
+    realisations.SourceConfig(
+        source_geometries={"slab": point},
+        default_overrides=defaults.source_overrides(NEW, "slab", 50.0),
+    ).write_to_realisation(path)
+    realisations.RealisationMetadata(
+        name="event", version="1", tag="test", defaults_version=NEW
+    ).write_to_realisation(path)
+    for config in (realisations.HFConfig, realisations.RuptureVelocity):
+        config.read_from_realisation_or_defaults(path, NEW)
+    data = read(path)
+
+    result = run_migrate(Answers(update=True), path)
+
+    assert not result.errors
+    assert result.migrated["hf"] == data["hf"]
+    assert result.migrated["rupture_velocity"] == data["rupture_velocity"]
+    assert result.migrated["rupture_velocity"]["rvfrac"] == 0.9

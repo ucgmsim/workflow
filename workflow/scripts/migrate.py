@@ -670,7 +670,12 @@ def _migrate(
     result.migrated = data
 
     old_version = metadata.get("defaults_version")
-    new_defaults = _default_sections(defaults_version)
+    # The source's own defaults are the ones to migrate to, not the version's.
+    new_defaults = copy.deepcopy(_default_sections(defaults_version))
+    utils.merge_dictionaries(
+        new_defaults,
+        copy.deepcopy(data.get("sources", {}).get("default_overrides", {})),
+    )
 
     if old_version != defaults_version:
         data["metadata"]["defaults_version"] = str(defaults_version)
