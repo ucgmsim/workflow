@@ -142,5 +142,4 @@ def source_overrides(
             )
         return {key: resolve(item) for key, item in value.items()}
 
-    tectonic = load_defaults(version).get("tectonic", {}).get(tectonic_type, {})
-    return resolve(tectonic.get("overrides", {}))
+    return resolve(load_defaults(version).get("tectonic", {}).get(tectonic_type, {}))
