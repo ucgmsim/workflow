@@ -1,5 +1,4 @@
 import dataclasses
-import json
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +13,6 @@ from source_modelling import sources, srf
 from source_modelling.srf import SrfFile
 from workflow import defaults, realisations
 from workflow.scripts.generate_stoch import (
-    PLANE_SOURCES_COMMENT,
     _box_average_matrix,
     app,
     convert_srf_to_stoch,
@@ -38,9 +36,14 @@ def convert(
     dy: float,
     stress_drop_bars: float | dict = STRESS_DROP,
 ) -> xr.DataTree:
-    """Convert an SRF whose planes all belong to one source."""
+    """Convert an SRF whose planes share one stress parameter."""
     return convert_srf_to_stoch(
-        srf_file, dx, dy, ["a"] * len(srf_file.header), {"a": stress_drop_bars}
+        srf_file.header,
+        srf_file.points,
+        dx,
+        dy,
+        [stress_drop_bars] * len(srf_file.header),
+        None,
     )
 
 
@@ -288,7 +291,12 @@ def test_convert_srf_to_stoch_gives_each_plane_its_source(
     """Each plane takes its own source's stress parameter, and is labelled with it."""
     profile = {"depth_km": [0.0, 10.0], "values": [10.0, 110.0]}
     stoch_file = convert_srf_to_stoch(
-        synthetic_srf, 0.5, 0.5, ["slab", "crustal"], {"crustal": 50.0, "slab": profile}
+        synthetic_srf.header,
+        synthetic_srf.points,
+        0.5,
+        0.5,
+        [profile, 50.0],
+        ["slab", "crustal"],
     )
     slab, crustal = planes(stoch_file)
     assert (slab.attrs["source"], crustal.attrs["source"]) == ("slab", "crustal")
@@ -648,73 +656,39 @@ def test_generate_stoch_smoke(
         assert (plane.rise_time.values > 0).all()
         # The realisation's single stress parameter fills every subfault.
         assert (plane.stress_drop.values == stress_drop).all()
-        # The SRF names no sources, and the realisation has one.
-        assert plane.attrs["source"] == "a"
+        # An SRF does not say which source a plane is.
+        assert "source" not in plane.attrs
     # The written file stores the slip model at full precision, so the moment
     # survives the round trip.
     assert_moment_preserved(srf_file, xr.open_datatree(stoch_ffp, engine="h5netcdf"))
 
 
-def write_srf_naming_sources(
-    srf_ffp: Path, srf_file: SrfFile, plane_sources: list[str]
-) -> None:
-    """Write an SRF with the comment `generate-rupture` names its planes' sources in."""
-    srf_file.version = "2.0"  # The version with comments, which the generator writes.
-    srf_file.points = srf_file.points.assign(vs=3.0e5, den=2.7)
-    srf.write_srf(srf_ffp, srf_file)
-    version, rest = srf_ffp.read_text().split("\n", 1)
-    srf_ffp.write_text(
-        f"{version}\n# {PLANE_SOURCES_COMMENT}{json.dumps(plane_sources)}\n{rest}"
-    )
-
-
 INTERFACE_HF = {"source": {"stress_drop_bars": {"depth_km": [0.0], "values": [85.0]}}}
 
 
-@pytest.mark.parametrize(
-    ("names", "plane_sources", "expected"),
-    [
-        # Named by the SRF: each plane its source's.
-        (["crustal", "interface"], ["interface", "crustal"], [85.0, 50.0]),
-        # Not named, but the sources agree.
-        (["a", "b"], None, [50.0, 50.0]),
-    ],
-)
-def test_generate_stoch_gives_each_plane_its_source(
-    tmp_path: Path,
-    realisation_ffp: Path,
-    synthetic_srf: SrfFile,
-    names: list[str],
-    plane_sources: list[str] | None,
-    expected: list[float],
+def test_generate_stoch_takes_the_stress_parameter_sources_of_an_srf_share(
+    tmp_path: Path, realisation_ffp: Path, synthetic_srf: SrfFile
 ) -> None:
-    """Each plane takes its own source's stress parameter."""
-    segments = {"interface": INTERFACE_HF} if "interface" in names else {}
-    write_sources(realisation_ffp, names, segments)
+    """An SRF's planes take the one stress parameter its sources share."""
+    write_sources(realisation_ffp, ["a", "b"])
     srf_ffp = tmp_path / "realisation.srf"
     stoch_ffp = tmp_path / "stoch.h5"
-    if plane_sources is None:
-        srf.write_srf(srf_ffp, synthetic_srf)
-    else:
-        write_srf_naming_sources(srf_ffp, synthetic_srf, plane_sources)
+    srf.write_srf(srf_ffp, synthetic_srf)
 
     result = CliRunner().invoke(
         app, [str(realisation_ffp), str(srf_ffp), str(stoch_ffp)]
     )
     assert result.exit_code == 0, result.output
 
-    _, _, stoch_planes = read_stoch(stoch_ffp)
-    for plane, source, stress_drop in zip(
-        stoch_planes, plane_sources or ["a, b"] * 2, expected, strict=True
-    ):
-        assert plane.attrs["source"] == source
-        assert (plane.stress_drop.values == stress_drop).all()
+    for plane in read_stoch(stoch_ffp)[2]:
+        assert "source" not in plane.attrs
+        assert (plane.stress_drop.values == 50.0).all()
 
 
 def test_generate_stoch_refuses_unnamed_planes_of_differing_sources(
     tmp_path: Path, realisation_ffp: Path, synthetic_srf: SrfFile
 ) -> None:
-    """Without the SRF naming its planes' sources, they must share a stress parameter."""
+    """An SRF does not name its planes' sources, so they must share `hf`."""
     write_sources(
         realisation_ffp, ["crustal", "interface"], {"interface": INTERFACE_HF}
     )

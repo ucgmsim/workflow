@@ -172,9 +172,8 @@ def _build_slip_model(
 ) -> SlipModel:
     """Read a stoch slip model written by `generate-stoch` into a simulation slip model.
 
-    Each segment takes the rupture velocity of the plane's `source`. A plane that names no
-    one source could be any of them: an older stoch file has no `source`, and one from an
-    SRF that does not say names every source, comma-joined. It takes the value every
+    Each segment takes the rupture velocity of the plane's `source`. A plane without one,
+    from an SRF or an older stoch file, could be any of them, so it takes the value every
     source shares.
 
     Parameters
@@ -194,14 +193,13 @@ def _build_slip_model(
     Raises
     ------
     ValueError
-        If a plane names no one source and the sources' rupture velocities differ.
+        If a plane names no source and the sources' rupture velocities differ.
     """
     dx, dy, planes = read_stoch(stoch_ffp)
 
     def taper(plane: xr.Dataset) -> RuptureVelocityTaper:
-        source = plane.attrs.get("source")
-        if source in rupture_velocities:
-            return _taper(rupture_velocities[source], sigma)
+        if "source" in plane.attrs:
+            return _taper(rupture_velocities[plane.attrs["source"]], sigma)
         return _taper(realisations.agreed(rupture_velocities), sigma)
 
     def grid(plane: xr.Dataset, name: str) -> np.ndarray:

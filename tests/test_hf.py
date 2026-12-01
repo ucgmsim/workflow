@@ -239,13 +239,12 @@ def test_build_slip_model_gives_each_segment_its_sources_rupture_velocity(
 
 
 @pytest.mark.usefixtures("recorded_segments")
-@pytest.mark.parametrize("source", [None, "crustal, slab"])
-def test_build_slip_model_takes_what_sources_share_for_a_plane_of_no_one_source(
-    tmp_path: Path, source: str | None
+def test_build_slip_model_takes_what_sources_share_for_a_plane_of_no_source(
+    tmp_path: Path,
 ) -> None:
-    """A plane `generate-stoch` could not attribute to one source could be any of them."""
+    """A plane from an SRF, which does not say its source, could be any of them."""
     stoch_ffp = tmp_path / "stoch.h5"
-    _write_stoch(stoch_ffp, ["crustal", source])
+    _write_stoch(stoch_ffp, ["crustal", None])
 
     with pytest.raises(ValueError, match=r"sources' rupture_velocity differ"):
         hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.1)

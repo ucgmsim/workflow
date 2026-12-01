@@ -18,7 +18,9 @@ from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 from nzcvm.models.surface import Surface
 
 from qcore import coordinates
+from rupture_generator import cli
 from rupture_generator import config as rupture_config
+from rupture_generator.formats import fields
 from rupture_generator.geometry import geometry_from_geojson
 from rupture_generator.rupture.generator import first_arrival, generate
 from rupture_generator.rupture.source import magnitude_from_moment
@@ -26,6 +28,7 @@ from source_modelling import sources, srf
 from source_modelling.magnitude_scaling import BoldM
 from workflow import defaults, velocity_model
 from workflow.realisations import (
+    HFConfig,
     Magnitudes,
     NZCVMSettings,
     Rakes,
@@ -38,6 +41,7 @@ from workflow.realisations import (
     VelocityModel1D,
 )
 from workflow.scripts import generate_rupture, generate_stoch
+from workflow.scripts.hf_sim import read_stoch
 
 VERSION = defaults.DefaultsVersion.v26_7_1Hz
 
@@ -553,10 +557,11 @@ def test_medium_converts_units_and_reads_once() -> None:
     assert len(calls) == 2
 
 
-def test_srf_carries_the_velocity_model(
+def test_fields_carry_the_velocity_model_and_each_source(
     tmp_path: Path, nzcvm_settings: NZCVMSettings
 ) -> None:
-    """Every SRF point has the shear speed and density NZCVM gives at it."""
+    """Every point has the shear speed and density NZCVM gives at it, and
+    `generate-stoch` gives each plane its own source's stress parameter."""
     realisation_ffp = tmp_path / "realisation.json"
     # Two faults in NZCVM's synthetic world, so the rupture jumps between them. The
     # first is traced in two legs, so it is two planes.
@@ -571,13 +576,13 @@ def test_srf_carries_the_velocity_model(
         {"sw": None, "ne": "sw"},
     )
     nzcvm_settings.write_to_realisation(realisation_ffp)
-    srf_ffp = tmp_path / "realisation.srf"
-    generate_rupture.generate_rupture(realisation_ffp, srf_ffp)
-    assert srf_ffp.with_suffix(".toml").exists()
+    fields_ffp = tmp_path / "realisation.h5"
+    generate_rupture.generate_rupture(realisation_ffp, fields_ffp)
+    assert fields_ffp.with_suffix(".toml").exists()
 
-    points = srf.read_srf(srf_ffp).points
+    points = fields.read_points(fields_ffp)
     northing, easting, depth = coordinates.wgs_depth_to_nztm(
-        points[["lat", "lon", "dep"]].to_numpy() * [1.0, 1.0, 1000.0]
+        np.c_[points.lat_deg, points.lon_deg, points.depth_km * 1000.0]
     ).T
     # SW4 hangs the SRF's depths from the topography, so the rock is read at the
     # ground's elevation (positive down) plus each point's depth.
@@ -590,12 +595,57 @@ def test_srf_carries_the_velocity_model(
         shapely.MultiPoint(np.c_[easting, northing]).convex_hull.buffer(1000.0),
         exclude=(BackusAveragedLayerConfig,),
     )(easting, northing, ground + depth)
-    # The SRF holds cm/s and g/cm^3, to a few significant figures.
-    np.testing.assert_allclose(points["vs"] / 100.0, expected["vs"], rtol=1e-3)
-    np.testing.assert_allclose(points["den"], expected["rho"] / 1000.0, rtol=1e-3)
-    assert points["vs"].nunique() > 1
-    # The SRF names each plane's source, for generate-stoch.
-    assert generate_stoch.plane_sources(srf_ffp) == ["sw", "sw", "ne"]
+    # The points hold single precision, as the SRF does.
+    np.testing.assert_allclose(
+        points.shear_speed_km_s, expected["vs"] / 1000.0, rtol=1e-3
+    )
+    np.testing.assert_allclose(
+        points.density_g_cm3, expected["rho"] / 1000.0, rtol=1e-3
+    )
+    assert len(np.unique(points.shear_speed_km_s)) > 1
+
+    dataclasses.replace(
+        HFConfig.read_from_defaults(VERSION),
+        segments={"ne": {"source": {"stress_drop_bars": 85.0}}},
+    ).write_to_realisation(realisation_ffp)
+    stoch_ffp = tmp_path / "stoch.h5"
+    generate_stoch.generate_stoch(realisation_ffp, fields_ffp, stoch_ffp)
+    planes = read_stoch(stoch_ffp)[2]
+    assert [plane.attrs["source"] for plane in planes] == ["sw", "sw", "ne"]
+    assert [float(plane.stress_drop.max()) for plane in planes] == [50.0, 50.0, 85.0]
+
+    # The generator's own converter makes an SRF the workflow's readers accept.
+    srf_ffp = tmp_path / "realisation.srf"
+    assert cli.to_srf([str(fields_ffp), str(srf_ffp)]) == 0
+    assert len(srf.read_srf(srf_ffp).header) == 3
+
+
+def test_stoch_from_fields_matches_stoch_from_their_srf(tmp_path: Path) -> None:
+    """A fields file and the SRF `rupture-to-srf` makes of it give the same stoch."""
+    realisation_ffp = tmp_path / "realisation.json"
+    _write_realisation(realisation_ffp, {"sw": SOUTH_WEST}, {"sw": None})
+    rupture_ffp = tmp_path / "rupture.toml"
+    generate_rupture.write_rupture_input(
+        realisation_ffp, tmp_path / "faults.geojson", rupture_ffp
+    )
+    fields_ffp, srf_ffp = tmp_path / "rupture.h5", tmp_path / "rupture.srf"
+    assert cli.main([str(rupture_ffp), str(fields_ffp)]) == 0
+    assert cli.to_srf([str(fields_ffp), str(srf_ffp)]) == 0
+    stochs = []
+    for ffp in (fields_ffp, srf_ffp):
+        generate_stoch.generate_stoch(realisation_ffp, ffp, ffp.with_suffix(".stoch"))
+        stochs.append(read_stoch(ffp.with_suffix(".stoch")))
+
+    (fields_dx, fields_dy, from_fields), (srf_dx, srf_dy, from_srf) = stochs
+    # The SRF holds its plane headers in single precision, and the fields file its
+    # geography in double, so the plane geometry agrees to single precision.
+    assert (fields_dx, fields_dy) == pytest.approx((srf_dx, srf_dy), rel=1e-6)
+    assert len(from_fields) == len(from_srf) == 2  # one per leg
+    for fields_plane, srf_plane in zip(from_fields, from_srf, strict=True):
+        assert fields_plane.attrs.pop("source") == "sw"
+        assert fields_plane.attrs == pytest.approx(srf_plane.attrs, rel=1e-6)
+        for name, grid in fields_plane.data_vars.items():
+            np.testing.assert_array_equal(grid.values, srf_plane[name].values)
 
 
 INTERFACE = defaults.source_overrides(VERSION, "interface", 20.0)

@@ -2753,7 +2753,7 @@ wheels = [
 
 [[package]]
 name = "rupture-generator"
-version = "2026.11.1"
+version = "2026.12.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h5netcdf", extra = ["h5py"] },
@@ -2764,12 +2764,12 @@ dependencies = [
     { name = "ucgmsim-srf" },
     { name = "xarray" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6b/09/6dd98bb1715af111b02effe30309737f579c1b8ab443b0c570ce2574e346/rupture_generator-2026.11.1.tar.gz", hash = "sha256:4d1e13d7bac1c5df65cd88c03308b8f17447bbbd72afd0e7463a007dfea342cc", size = 3132253, upload-time = "2026-11-05T02:36:01.949Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e1/11/2a185b1bf721f72c374e6fbecbb8ce5a81ee50f001af7df46a19d49afd66/rupture_generator-2026.12.1.tar.gz", hash = "sha256:3a490eb6ef651e4a4283bcbf8839c8dd499ece5dce14e275e3ac66795bff7d8c", size = 9037764, upload-time = "2026-12-01T01:15:17.932Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2b/0a/6b16dd93fe47306598af00f23ce41481e6c7385c70337ed26c0ceb6bef55/rupture_generator-2026.11.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:2853416ff0bae29b21219364b5c598741ff50d35838061459b46ecf89b6b1c82", size = 804983, upload-time = "2026-11-05T02:35:55.602Z" },
-    { url = "https://files.pythonhosted.org/packages/ce/4f/c32b73cf06b7d76a64bd81900d644889211e6472d593bf3372c18b408199/rupture_generator-2026.11.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:2d68448d62802628f35b7e2699443d0bff2003c83627b71cc13ad9fb16a4a007", size = 697911, upload-time = "2026-11-05T02:35:57.402Z" },
-    { url = "https://files.pythonhosted.org/packages/2b/76/c287c18e31d1ea57cc11bac7a10f985ac5f068a0a987835ada1ea7bc9487/rupture_generator-2026.11.1-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:86e41942861dff26501042ba759b37d6724f56fb2ddd82bf2a236d2719198991", size = 895747, upload-time = "2026-11-05T02:35:58.93Z" },
-    { url = "https://files.pythonhosted.org/packages/c4/4e/6113cfa86bac86b135b7e1d02bc37961162b1a0a1794ba946f1da7a519b4/rupture_generator-2026.11.1-cp314-cp314-win_amd64.whl", hash = "sha256:81730572bb6fbc046cf0fca92db5c05a2141aec23c05bb330d2d6f16c4eec2b7", size = 693387, upload-time = "2026-11-05T02:36:00.459Z" },
+    { url = "https://files.pythonhosted.org/packages/34/89/f04b98649ee58f164e7a619fac6fdf7d60e7479bc9af01bfef00b519428a/rupture_generator-2026.12.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:09caef07546b63066d0e230f234aa79bc0ba2b85802a15326bd121c823eadc36", size = 828635, upload-time = "2026-12-01T01:15:11.561Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/f3/bc481905de897ba940b2e289354866241be23a81268b7f56cf318cea3e7c/rupture_generator-2026.12.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:34e9620d0d04ab06e605fcc17ddccf7aa8da669a9810a6da6a2bfba8986bdf7d", size = 724289, upload-time = "2026-12-01T01:15:13.17Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/0c/deabbd3bf4fa8031e5d1f03cde3f75dd9990c3e4e3b220c0c81645675a72/rupture_generator-2026.12.1-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:af873033ce3a87e198cc28fdb641abca966d0843de78727357708980ad588678", size = 918327, upload-time = "2026-12-01T01:15:14.702Z" },
+    { url = "https://files.pythonhosted.org/packages/24/5b/4a3d0f88041437d8d5aa3f4ac6d690f5cb18e6a9cd718fc7b75e7a98b23a/rupture_generator-2026.12.1-cp314-cp314-win_amd64.whl", hash = "sha256:6c2a52cbb9de2689d57247eb87e84ca11ec665cc2fc2d30430d7e293ed1f916e", size = 716927, upload-time = "2026-12-01T01:15:16.059Z" },
 ]
 
 [[package]]
@@ -3479,7 +3479,7 @@ requires-dist = [
     { name = "requests" },
     { name = "rich", specifier = ">=14.3.2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.5" },
-    { name = "rupture-generator", specifier = ">=2026.11.1" },
+    { name = "rupture-generator", specifier = ">=2026.12.1" },
     { name = "schema" },
     { name = "scipy" },
     { name = "scipy-stubs", marker = "extra == 'types'" },

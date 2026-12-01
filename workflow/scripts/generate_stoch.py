@@ -2,31 +2,31 @@
 
 Description
 -----------
-Generate the stoch slip model for HF simulation. This is a down-sampled version of the SRF on
-the uniform subfault grid the HF code simulates, with a stress parameter for every subfault.
+Generate the stoch slip model for HF simulation. This is a down-sampled version of the rupture
+on the uniform subfault grid the HF code simulates, with a stress parameter for every subfault.
 
 Inputs
 ------
-A realisation file containing a metadata configuration and sources, and a generated SRF
-file. Each plane takes its source's stress parameter (`hf.segments`), which the SRF names
-in a comment `generate-rupture` writes. An SRF without it, such as genslip's, gives every
-plane the one stress parameter all sources share.
+A realisation file containing a metadata configuration and sources, and the rupture: the
+fields file `generate-rupture` writes (`.h5` or `.nc`), or an SRF, such as genslip's. The
+fields file names each plane's source, its segment, so each plane takes its source's
+stress parameter (`hf.segments`). An SRF does not, so its sources must resolve to the same
+`hf` section, and every plane takes its stress parameter.
 
 Outputs
 -------
-An HDF5 file, written by xarray as a `DataTree`, holding the down-sampled SRF. The root group
-carries the subfault size shared by every plane (`dx` and `dy`, km) and has one child group
-per plane, `plane_0`, `plane_1`, ..., in SRF order. Each plane group has the plane geometry
-as attributes (`longitude`, `latitude`, `strike`, `dip`, `rake`, `dtop`, `shypo`, `dhypo`),
-the `source` it belongs to (the sources, comma-separated, when the SRF does not say), and
-four `(dip, strike)` grids: `slip` (cm), `rise_time` (s), `rupture_time` (s) and
-`stress_drop` (bars). The `strike` coordinate is the centre of each subfault along strike
-from the top-centre of the plane, and `dip` the centre down dip from its top edge (km). Read
-it with `xarray.open_datatree`.
+An HDF5 file, written by xarray as a `DataTree`, holding the down-sampled rupture. The root
+group carries the subfault size shared by every plane (`dx` and `dy`, km) and has one child
+group per plane, `plane_0`, `plane_1`, ..., in SRF order. Each plane group has the plane
+geometry as attributes (`longitude`, `latitude`, `strike`, `dip`, `rake`, `dtop`, `shypo`,
+`dhypo`), from a fields file the `source` it belongs to, and four `(dip, strike)` grids:
+`slip` (cm), `rise_time` (s), `rupture_time` (s) and `stress_drop` (bars). The `strike`
+coordinate is the centre of each subfault along strike from the top-centre of the plane,
+and `dip` the centre down dip from its top edge (km). Read it with `xarray.open_datatree`.
 
 Usage
 -----
-`generate-stoch [OPTIONS] REALISATION_FFP SRF_FFP STOCH_FFP`
+`generate-stoch [OPTIONS] REALISATION_FFP RUPTURE_FFP STOCH_FFP`
 
 Environment
 -----------
@@ -37,21 +37,21 @@ For More Help
 See the output of `generate-stoch --help` or `workflow.scripts.generate_stoch`.
 """
 
-import json
+import dataclasses
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
+import pandas as pd
 import scipy.sparse as sp
 import typer
 import xarray as xr
-from srf import read_comments
 
 from qcore import cli
+from rupture_generator.formats import fields
 from source_modelling import srf
-from source_modelling.srf import SrfFile
 from workflow import log_utils, realisations
 from workflow.realisations import (
     HFConfig,
@@ -61,10 +61,6 @@ from workflow.realisations import (
 )
 
 app = typer.Typer()
-
-PLANE_SOURCES_COMMENT = "plane_sources = "
-"""Starts the SRF comment that `generate-rupture` writes: the source of each plane, in
-SRF order, as a JSON list."""
 
 
 def _box_average_matrix(
@@ -199,39 +195,44 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> float:
 
 
 def convert_srf_to_stoch(
-    srf_file: SrfFile,
+    header: pd.DataFrame,
+    points: pd.DataFrame,
     dx: float,
     dy: float,
-    sources: Sequence[str],
-    stress_drop_bars: Mapping[str, float | dict[str, Any]],
+    stress_drop_bars: Sequence[float | Mapping[str, Any]],
+    sources: Sequence[str] | None,
 ) -> xr.DataTree:
-    """Down-sample an SRF file into a stoch slip model by box-averaging slip, tinit and rise.
+    """Down-sample an SRF's planes into a stoch slip model by box-averaging slip, tinit and rise.
 
     Parameters
     ----------
-    srf_file : SrfFile
-        The SRF file to convert.
+    header : pd.DataFrame
+        The plane headers, as `source_modelling.srf.SrfFile.header` holds them.
+    points : pd.DataFrame
+        The points in SRF order, with at least `SrfFile.points`' `slip`, `rake`,
+        `rise` and `tinit`.
     dx : float
         The desired strike-resolution for the output slip model.
     dy : float
         The desired dip-resolution for the output slip model.
-    sources : Sequence[str]
-        The source of each plane, in SRF order.
-    stress_drop_bars : Mapping[str, float or dict]
-        Each source's stress parameter, by name: one value for every subfault, or a
+    stress_drop_bars : Sequence[float or Mapping]
+        Each plane's stress parameter, in SRF order: one value for every subfault, or a
         profile of it (``depth_km`` and ``values``) interpolated at each subfault's
         depth and held constant beyond its ends.
+    sources : Sequence[str] or None
+        The source of each plane, in SRF order, or None if the rupture does not say.
 
     Returns
     -------
     xr.DataTree
-        The slip model downsampled from ``srf_file``, laid out as the module docstring
+        The slip model downsampled from the planes, laid out as the module docstring
         describes.
     """
     planes = {}
-    for i, (segment, source) in enumerate(zip(srf_file.segments, sources, strict=True)):
-        header = srf_file.header.iloc[i].astype(np.float32)
-        nstk, ndip = int(header["nstk"]), int(header["ndip"])
+    for i, (segment, stress_drop_profile) in enumerate(
+        zip(srf.Segments(header, points), stress_drop_bars, strict=True)
+    ):
+        nstk, ndip = int(header["nstk"].iloc[i]), int(header["ndip"].iloc[i])
 
         slip, rake, rise, tinit = (
             segment[column].to_numpy(dtype=np.float32).reshape(ndip, nstk)
@@ -240,8 +241,8 @@ def convert_srf_to_stoch(
 
         # Read the extent at full precision, so that a dx dividing it exactly
         # gives a whole number of cells.
-        length = float(srf_file.header["len"].iloc[i])
-        width = float(srf_file.header["wid"].iloc[i])
+        length = float(header["len"].iloc[i])
+        width = float(header["wid"].iloc[i])
         nx = _n_cells(length, dx)
         ny = _n_cells(width, dy)
         # The HF code centres the stoch grid along strike on (elon, elat), the
@@ -264,10 +265,9 @@ def convert_srf_to_stoch(
 
         dims = ("dip", "strike")
         # The plane geometry at full precision, which the stoch text format rounded.
-        geometry = srf_file.header.iloc[i]
+        geometry = header.iloc[i]
         dip_km = (np.arange(ny) + 0.5) * dy
-        stress_drop_profile = stress_drop_bars[source]
-        if isinstance(stress_drop_profile, dict):
+        if isinstance(stress_drop_profile, Mapping):
             depth_km = float(geometry["dtop"]) + dip_km * np.sin(
                 np.radians(float(geometry["dip"]))
             )
@@ -307,31 +307,12 @@ def convert_srf_to_stoch(
                 "dtop": float(geometry["dtop"]),
                 "shypo": float(geometry["shyp"]),
                 "dhypo": float(geometry["dhyp"]),
-                "source": source,
-            },
+            }
+            | ({} if sources is None else {"source": sources[i]}),
         )
     return xr.DataTree.from_dict(
         {"/": xr.Dataset(attrs={"dx": dx, "dy": dy}), **planes}
     )
-
-
-def plane_sources(srf_ffp: Path) -> list[str] | None:
-    """Read the source of each plane of an SRF, from the comment `generate-rupture` writes.
-
-    Parameters
-    ----------
-    srf_ffp : Path
-        Path to the SRF.
-
-    Returns
-    -------
-    list[str] or None
-        The source of each plane, in SRF order, or None if the SRF does not say.
-    """
-    for comment in read_comments(srf_ffp):
-        if comment.startswith(PLANE_SOURCES_COMMENT):
-            return json.loads(comment.removeprefix(PLANE_SOURCES_COMMENT))
-    return None
 
 
 _CELL_TOLERANCE = 1e-9
@@ -435,19 +416,25 @@ def stoch_resolution(
 @log_utils.log_call()
 def generate_stoch(
     realisation_ffp: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
-    srf_ffp: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    rupture_ffp: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     stoch_ffp: Annotated[Path, typer.Argument(dir_okay=False)],
 ) -> None:
-    """Generate a stoch slip model from an SRF file.
+    """Generate a stoch slip model from a rupture.
 
     Parameters
     ----------
     realisation_ffp : Path
         Path to the realisation.
-    srf_ffp : Path
-        Path to the SRF file which is used as input for the slip model generation.
+    rupture_ffp : Path
+        Path to the rupture: the fields file `generate-rupture` writes (`.h5` or
+        `.nc`), or an SRF.
     stoch_ffp : Path
         Path to the output HDF5 file where the slip model will be saved.
+
+    Raises
+    ------
+    ValueError
+        If the rupture is an SRF and the sources' `hf` sections differ.
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     stoch_config = StochConfig.read_from_realisation_or_defaults(
@@ -459,17 +446,36 @@ def generate_stoch(
 
     names = list(SourceConfig.read_from_realisation(realisation_ffp).source_geometries)
     hf = hf_config.for_sources(names)
-    srf_file = srf.read_srf(srf_ffp)
-    sources = plane_sources(srf_ffp)
-    if sources is None:
-        # Every plane takes the values its sources share, as it could be any of them.
-        sources = [", ".join(names)] * len(srf_file.header)
-        hf = {sources[0]: realisations.agreed(hf)}
-    lengths = srf_file.header["len"].to_numpy(dtype=np.float64)
-    widths = srf_file.header["wid"].to_numpy(dtype=np.float64)
+    sources: list[str] | None
+    if rupture_ffp.suffix in fields.SUFFIXES:
+        rupture = fields.read_points(rupture_ffp)
+        header = pd.DataFrame(map(dataclasses.asdict, rupture.planes))
+        points = pd.DataFrame(
+            {
+                "slip": rupture.slip_m * 100.0,  # cm, as an SRF holds it
+                "rake": rupture.rake_deg,
+                "rise": rupture.pulse_duration_s,
+                "tinit": rupture.onset_s,
+            }
+        )
+        # Each segment is a source, and its planes are in the points' order.
+        sources = [
+            name
+            for name, segment in fields.read_fields(rupture_ffp).items()
+            for _ in segment.geometry.plane_cells
+        ]
+        stress_drop_bars = [hf[name].source["stress_drop_bars"] for name in sources]
+    else:
+        # An SRF does not say which source a plane is, so it could be any of them.
+        srf_file = srf.read_srf(rupture_ffp)
+        header, points, sources = srf_file.header, srf_file.points, None
+        stress_drop = realisations.agreed(hf).source["stress_drop_bars"]
+        stress_drop_bars = [stress_drop] * len(header)
+    lengths = header["len"].to_numpy(dtype=np.float64)
+    widths = header["wid"].to_numpy(dtype=np.float64)
     dx = stoch_resolution(
         lengths,
-        lengths / srf_file.header["nstk"].to_numpy(),
+        lengths / header["nstk"].to_numpy(),
         stoch_config.stoch_target_dx,
         stoch_config.stoch_padding_weight,
         stoch_config.stoch_min_dx,
@@ -477,19 +483,13 @@ def generate_stoch(
     )
     dy = stoch_resolution(
         widths,
-        widths / srf_file.header["ndip"].to_numpy(),
+        widths / header["ndip"].to_numpy(),
         stoch_config.stoch_target_dy,
         stoch_config.stoch_padding_weight,
         stoch_config.stoch_min_dy,
         stoch_config.stoch_max_dy,
     )
-    stoch = convert_srf_to_stoch(
-        srf_file,
-        dx,
-        dy,
-        sources,
-        {name: config.source["stress_drop_bars"] for name, config in hf.items()},
-    )
+    stoch = convert_srf_to_stoch(header, points, dx, dy, stress_drop_bars, sources)
     stoch.to_netcdf(stoch_ffp, engine="h5netcdf")
 
     realisations.append_log_entry(realisation_ffp)

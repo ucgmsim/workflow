@@ -6,7 +6,7 @@ Description
 Draw a realisation's rupture with the rupture generator, in the realisation's NZCVM
 velocity model.
 
-    generate-rupture realisation.json realisation.srf
+    generate-rupture realisation.json realisation.h5
 
 The realisation's `rupture_generation` section mirrors the generator's own tables, and is
 passed through unchanged. Everything else the generator needs the realisation already
@@ -22,7 +22,7 @@ A source with its own tables (`rupture_generation.segments` and
 
 With `rupture_generation.propagation` set to `sampled` or `likeliest`, the generator
 chooses the tree from its jump model instead, rooted at the realisation's hypocentre, and
-the realisation's causality tree is not used for the SRF.
+the realisation's causality tree is not used for the rupture.
 
 The draw reads shear speed and density from the realisation's `nzcvm` layers less Backus
 averaging, at every subfault and along every crossing between faults, rather than from
@@ -39,7 +39,10 @@ Inputs
 
 Outputs
 -------
-1. The SRF, its header comments carrying the run record and the source of each plane.
+1. The rupture generator's fields file (`.h5` or `.nc`): one group per source, named
+   after it, holding each subfault's slip-rate pulse and geography, with the run record
+   in its root attributes. `generate-stoch` reads it, and the generator's own
+   `rupture-to-srf` writes its SRF.
 2. Beside it, the fault system (`.geojson`) and the rupture file (`.toml`) it was drawn
    from.
 
@@ -49,7 +52,7 @@ Can be run in the cybershake container, which holds NZCVM's data root.
 
 Usage
 -----
-`generate-rupture [OPTIONS] REALISATION_FFP SRF_FFP`
+`generate-rupture [OPTIONS] REALISATION_FFP FIELDS_FFP`
 
 For More Help
 -------------
@@ -69,8 +72,9 @@ import typer
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 
 from qcore import cli, coordinates
-from rupture_generator import Medium, generate, write_rupture
+from rupture_generator import Medium, generate, write_fields
 from rupture_generator import config as rupture_config
+from rupture_generator.formats.fields import RECORD_ATTRIBUTE
 from rupture_generator.record import run_record
 from source_modelling import sources
 from workflow import log_utils, realisations, velocity_model
@@ -85,7 +89,6 @@ from workflow.realisations import (
     SourceConfig,
     VelocityModel1D,
 )
-from workflow.scripts.generate_stoch import PLANE_SOURCES_COMMENT
 from workflow.velocity_model import NZTM_EPSG
 
 app = typer.Typer()
@@ -538,7 +541,7 @@ def propagation_table(
             "model": rupture_generation.jump,
         }
     log_utils.get_logger(__name__).warning(
-        "The rupture generator chooses its own tree: the SRF will not follow "
+        "The rupture generator chooses its own tree: the rupture will not follow "
         "rupture_propagation.rupture_causality_tree, only its hypocentre",
         propagation=propagation,
         initial_fault=rupture_propagation.initial_fault,
@@ -679,19 +682,21 @@ def nzcvm_medium(query: velocity_model.PointQuery) -> Medium:
 
 
 @cli.from_docstring(app)
-def generate_rupture(realisation_ffp: Path, srf_ffp: Path) -> None:
+def generate_rupture(realisation_ffp: Path, fields_ffp: Path) -> None:
     """Draw a realisation's rupture in its NZCVM velocity model.
 
     Parameters
     ----------
     realisation_ffp : Path
         Path to the realisation file to read.
-    srf_ffp : Path
-        Path to write the SRF. The fault system (`.geojson`) and rupture file
-        (`.toml`) it is drawn from are written beside it.
+    fields_ffp : Path
+        Path to write the fields file (`.h5` or `.nc`). The fault system (`.geojson`)
+        and rupture file (`.toml`) it is drawn from are written beside it.
     """
-    rupture_ffp = srf_ffp.with_suffix(".toml")
-    write_rupture_input(realisation_ffp, srf_ffp.with_suffix(".geojson"), rupture_ffp)
+    rupture_ffp = fields_ffp.with_suffix(".toml")
+    write_rupture_input(
+        realisation_ffp, fields_ffp.with_suffix(".geojson"), rupture_ffp
+    )
     metadata = realisations.RealisationMetadata.read_from_realisation(realisation_ffp)
     settings = NZCVMSettings.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
@@ -711,22 +716,8 @@ def generate_rupture(realisation_ffp: Path, srf_ffp: Path) -> None:
         seed=scenario.seed,
         jump_propagation_model=scenario.jump_model,
     )
-    write_rupture(
-        str(srf_ffp),
-        drawn,
-        comments=[
-            *run_record(rupture_ffp, config).splitlines(),
-            "medium = NZCVM (nzcvm layers less backus, below topography), not [medium]",
-            # The SRF's planes, as `write_rupture` orders them, name no source.
-            PLANE_SOURCES_COMMENT
-            + json.dumps(
-                [
-                    name
-                    for name, segment in drawn.items()
-                    for _ in segment.geometry.plane_cells
-                ]
-            ),
-        ],
-    )
-    log_utils.get_logger(__name__).info("Wrote SRF", srf=str(srf_ffp))
+    record = run_record(rupture_ffp, config)
+    medium = "medium = NZCVM (nzcvm layers less backus, below topography), not [medium]"
+    write_fields(fields_ffp, drawn, attrs={RECORD_ATTRIBUTE: f"{record}\n{medium}"})
+    log_utils.get_logger(__name__).info("Wrote fields", fields=str(fields_ffp))
     realisations.append_log_entry(realisation_ffp)
