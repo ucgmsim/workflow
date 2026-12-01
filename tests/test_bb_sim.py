@@ -1,15 +1,23 @@
+import dataclasses
 import datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+import scipy as sp
 import xarray as xr
 
-from site_calculation import amplification
-from workflow import sites
+from site_calculation import amplification, backarc
+from source_modelling import sources
+from workflow import distances, sites
 from workflow.defaults import DefaultsVersion
-from workflow.realisations import BroadbandParameters, RealisationMetadata
+from workflow.realisations import (
+    BroadbandParameters,
+    RealisationMetadata,
+    RupturePropagationConfig,
+    SourceConfig,
+)
 from workflow.scripts import bb_sim, im_calc
 from workflow.waveforms import Component, time_axis
 
@@ -74,13 +82,16 @@ def test_site_parameters_reach_im_calc(tmp_path: Path) -> None:
 
     with xr.open_dataset(bb_ffp) as broadband:
         site_parameters = im_calc.read_site_parameters(broadband)
-    for name, values in site_parameters.as_dict().items():
+        bb_backarc = broadband["backarc"].values
+    for name in ("vs30", "z1pt0", "z2pt5"):
         np.testing.assert_allclose(
-            values.sel(station=STATIONS).values,
+            getattr(site_parameters, name).sel(station=STATIONS).values,
             site_table()[name].to_numpy(),
             rtol=1e-6,
             err_msg=name,
         )
+    # The empirical models see the back-arc stations bb-sim attenuates.
+    np.testing.assert_array_equal(site_parameters.backarc.values, bb_backarc)
 
 
 def test_an_event_time_stamps_the_broadband_time_axis(tmp_path: Path) -> None:
@@ -201,6 +212,8 @@ def broadband_chunk(
     hf: np.ndarray,
     filter_legs: bb_sim.FilterLeg,
     pga: float = 100.0,
+    config: BroadbandParameters = BB_CONFIG,
+    backarc_distance: float | None = None,
 ) -> np.ndarray:
     """The broadband of one station and component from LF and HF in cm/s^2."""
     coords = {
@@ -220,8 +233,11 @@ def broadband_chunk(
             coords={"component": ["000"]} | station,
             dims=("component", "station"),
         ),
+        None
+        if backarc_distance is None
+        else xr.DataArray([backarc_distance], coords=station, dims="station"),
         dt=BB_DT,
-        config=BB_CONFIG,
+        config=config,
         filter_legs=filter_legs,
     )
     return bb.values[0, 0]
@@ -295,3 +311,157 @@ def test_the_amplification_model_gets_the_hf_pga_in_g(
 
     assert len(pgas) == 1
     np.testing.assert_allclose(pgas[0], [0.5])
+
+
+BACKARC_CONFIG = dataclasses.replace(
+    BB_CONFIG, backarc_model=backarc.BackarcModel.A16_SLAB
+)
+
+
+def test_stations_off_the_backarc_are_untouched() -> None:
+    hf = np.random.default_rng(4).normal(size=BB_NT)
+    np.testing.assert_array_equal(
+        broadband_chunk(
+            np.zeros(BB_NT),
+            hf,
+            bb_sim.FilterLeg.BOTH,
+            config=BACKARC_CONFIG,
+            backarc_distance=np.nan,
+        ),
+        broadband_chunk(np.zeros(BB_NT), hf, bb_sim.FilterLeg.BOTH),
+    )
+
+
+def test_the_backarc_factor_attenuates_the_hf_before_site_amplification() -> None:
+    """A back-arc station's broadband is that of its attenuated HF, at its PGA."""
+    hf = np.random.default_rng(5).normal(scale=100.0, size=BB_NT)
+    n_fft = sp.fft.next_fast_len(BB_NT, real=True)
+    factor = amplification.interpolate_frequencies(
+        backarc.ABRAHAMSON_2016_BACKARC_FREQUENCIES,
+        np.fft.rfftfreq(n_fft, BB_DT),
+        backarc.abrahamson_2016_backarc(
+            backarc.BackarcModel.A16_SLAB, np.array([150.0])
+        ),
+    )
+    attenuated = np.fft.irfft(np.fft.rfft(hf, n_fft) * factor[0], n_fft)[:BB_NT]
+
+    bb = broadband_chunk(
+        np.zeros(BB_NT),
+        hf,
+        bb_sim.FilterLeg.NONE,
+        config=BACKARC_CONFIG,
+        backarc_distance=150.0,
+    )
+
+    np.testing.assert_allclose(
+        bb,
+        broadband_chunk(
+            np.zeros(BB_NT),
+            attenuated,
+            bb_sim.FilterLeg.NONE,
+            pga=np.abs(attenuated).max(),
+        ),
+        rtol=1e-4,
+        atol=1e-7,
+    )
+
+
+@pytest.mark.parametrize(
+    ("backarc_model", "distance"),
+    [
+        (backarc.BackarcModel.A16_SLAB, "hyp"),
+        (backarc.BackarcModel.A16_INTERFACE, "rrup"),
+    ],
+)
+def test_bb_sim_attenuates_backarc_stations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backarc_model: backarc.BackarcModel,
+    distance: str,
+) -> None:
+    """Only the station in the back-arc is attenuated, at the model's distance."""
+    # CHCH moves to New Plymouth, in the back-arc; RICC stays in Christchurch.
+    latitude, longitude = [-39.06, -43.52], [174.07, 172.53]
+    sites_ffp = tmp_path / "stations.parquet"
+    sites.write_sites(
+        site_table().assign(latitude=latitude, longitude=longitude), sites_ffp
+    )
+    plane = sources.Plane.from_centroid_strike_dip(
+        np.array([-39.5, 175.5, 60_000.0]),
+        dip=45.0,
+        length=40.0,
+        width=20.0,
+        strike_nztm=30.0,
+    )
+    source_config = SourceConfig(source_geometries={"plane": plane})
+    rupture_propagation = RupturePropagationConfig(
+        rupture_causality_tree={"plane": None},
+        jump_points={},
+        hypocentre=np.array([0.5, 0.5]),
+    )
+    locations = {
+        "latitude": ("station", latitude),
+        "longitude": ("station", longitude),
+    }
+    lf_ffp, hf_ffp = tmp_path / "lf.nc", tmp_path / "hf.nc"
+    waveforms(dt=0.02, nt=500, seed=1).drop_vars("vref").assign_coords(
+        locations
+    ).to_netcdf(lf_ffp, engine="h5netcdf")
+    waveforms(dt=0.01, nt=1000, seed=2).assign_coords(locations).to_netcdf(
+        hf_ffp, engine="h5netcdf"
+    )
+    factor_distances = []
+
+    def recording_backarc(
+        model: backarc.BackarcModel, distance_km: np.ndarray
+    ) -> np.ndarray:
+        assert model == backarc_model
+        factor_distances.append(distance_km)
+        return backarc.abrahamson_2016_backarc(model, distance_km)
+
+    monkeypatch.setattr(bb_sim, "abrahamson_2016_backarc", recording_backarc)
+
+    def broadband(config: BroadbandParameters) -> xr.Dataset:
+        realisation = tmp_path / f"{config.backarc_model}.json"
+        for section in (
+            RealisationMetadata(
+                name="Test_REL01",
+                version="1",
+                defaults_version=DefaultsVersion.v24_2_2_1,
+            ),
+            source_config,
+            rupture_propagation,
+            config,
+        ):
+            section.write_to_realisation(realisation)
+        bb_ffp = tmp_path / f"{config.backarc_model}.bb"
+        bb_sim.combine_hf_and_lf(realisation, sites_ffp, lf_ffp, hf_ffp, bb_ffp)
+        with xr.open_dataset(bb_ffp) as dataset:
+            return dataset.load()
+
+    attenuated = broadband(dataclasses.replace(BB_CONFIG, backarc_model=backarc_model))
+    unattenuated = broadband(BB_CONFIG)
+
+    expected = getattr(
+        distances.calculate_distances(
+            source_config,
+            distances.locate_hypocentre(source_config, rupture_propagation),
+            attenuated,
+        ),
+        distance,
+    )
+    # Once per component, for the back-arc station alone.
+    for distance_km in factor_distances:
+        np.testing.assert_allclose(distance_km, [expected.sel(station="CHCH")])
+    assert len(factor_distances) == len(attenuated["component"])
+    np.testing.assert_array_equal(attenuated["backarc"].values, [True, False])
+    assert attenuated.attrs["backarc_model"] == backarc_model
+    assert unattenuated.attrs["backarc_model"] == "none"
+    np.testing.assert_array_equal(
+        attenuated["waveform"].sel(station="RICC").values,
+        unattenuated["waveform"].sel(station="RICC").values,
+    )
+    assert (
+        np.abs(attenuated["waveform"].sel(station="CHCH")).max()
+        < np.abs(unattenuated["waveform"].sel(station="CHCH")).max()
+    )

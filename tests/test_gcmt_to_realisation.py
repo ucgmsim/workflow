@@ -11,6 +11,7 @@ from source_modelling import focal_mechanism, magnitude_scaling, sources
 from workflow import defaults
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
+    BroadbandParameters,
     EmpiricalParameters,
     HFConfig,
     Rakes,
@@ -199,6 +200,13 @@ def test_gcmt_to_realisation_source_defaults(
                 config.read_from_defaults(DefaultsVersion.v24_2_2_1),
                 segments={event_id: overrides[config._config_key]},
             )
+    # `bb` holds for the whole event, and takes the source's values as its own.
+    assert BroadbandParameters.read_from_realisation_or_defaults(
+        realisation_ffp, DefaultsVersion.v24_2_2_1
+    ) == dataclasses.replace(
+        BroadbandParameters.read_from_defaults(DefaultsVersion.v24_2_2_1),
+        **overrides.get("bb", {}),
+    )
 
 
 def test_gcmt_to_realisation_warns_below_scaling_range(tmp_path: Path) -> None:

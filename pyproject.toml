@@ -17,10 +17,11 @@ dependencies = [
   "ucgmsim-gmm>=2026.11.1",
   "qcore-utils[cli]>=2026.10.1",
   "hf-simulation>=2026.12.1",
-  "site-calculation>=2026.10.3",
+  "site-calculation>=2026.12.1",
   "source_modelling>=2026.11.4",
   "nzcvm>=2026.11.2",
   "rupture-generator>=2026.12.1",
+  "region-geo>=2026.12.1",
   # HACK: Required to stop ucgmsim-imdb throwing errors
   "duckdb<2",
   "ucgmsim-imdb>=2026.10.1",
@@ -167,6 +168,7 @@ known-first-party = [
   "velocity_modelling",
   "site_calculation",
   "imdb",
+  "region_geo",
 ]
 
 [tool.ruff.lint.per-file-ignores]

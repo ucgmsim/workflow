@@ -21,6 +21,7 @@ from schema import And, Literal, Optional, Or, Schema, Use
 import gm_models
 from gm_models.constants import TectType
 from IM import im_calculation
+from site_calculation.backarc import BackarcModel
 from source_modelling import rupture_propagation, sources
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
@@ -1374,6 +1375,12 @@ BROADBAND_PARAMETERS_SCHEMA = Schema(
             NUMBER, _is_non_negative
         ),
         "site_amp_version": Use(SiteAmpModel),
+        Optional(
+            Literal(
+                "backarc_model",
+                description="Back-arc attenuation applied to the HF at stations in the back-arc (none when absent)",
+            )
+        ): Use(BackarcModel),
     }
 )
 
