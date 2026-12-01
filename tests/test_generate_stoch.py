@@ -1,3 +1,5 @@
+import dataclasses
+import json
 from pathlib import Path
 
 import numpy as np
@@ -8,10 +10,11 @@ import xarray as xr
 from schema import SchemaError
 from typer.testing import CliRunner
 
-from source_modelling import srf
+from source_modelling import sources, srf
 from source_modelling.srf import SrfFile
 from workflow import defaults, realisations
 from workflow.scripts.generate_stoch import (
+    PLANE_SOURCES_COMMENT,
     _box_average_matrix,
     app,
     convert_srf_to_stoch,
@@ -27,6 +30,18 @@ PLANE_SHAPES = [(13, 7, 6.5, 3.5), (9, 5, 2.7, 1.5)]
 DT = 0.1
 
 STRESS_DROP = 50.0
+
+
+def convert(
+    srf_file: SrfFile,
+    dx: float,
+    dy: float,
+    stress_drop_bars: float | dict = STRESS_DROP,
+) -> xr.DataTree:
+    """Convert an SRF whose planes all belong to one source."""
+    return convert_srf_to_stoch(
+        srf_file, dx, dy, ["a"] * len(srf_file.header), {"a": stress_drop_bars}
+    )
 
 
 def planes(stoch: xr.DataTree) -> list[xr.Dataset]:
@@ -246,9 +261,7 @@ def test_convert_srf_to_stoch_preserves_moment(
     box average must be weighted by the overlap between the two grids for
     the sum of slip x area to be unchanged.
     """
-    assert_moment_preserved(
-        synthetic_srf, convert_srf_to_stoch(synthetic_srf, dx, dy, STRESS_DROP)
-    )
+    assert_moment_preserved(synthetic_srf, convert(synthetic_srf, dx, dy))
 
 
 def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
@@ -257,7 +270,7 @@ def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
     """A stress parameter profile is interpolated at each subfault's own depth."""
     dx = dy = 0.5
     profile = {"depth_km": [1.0, 3.0], "values": [10.0, 90.0]}
-    stoch_file = convert_srf_to_stoch(synthetic_srf, dx, dy, profile)
+    stoch_file = convert(synthetic_srf, dx, dy, profile)
     for i, plane in enumerate(planes(stoch_file)):
         header = synthetic_srf.header.iloc[i]
         depth = header["dtop"] + plane["dip"].values * np.sin(np.radians(header["dip"]))
@@ -269,11 +282,26 @@ def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
     assert any(np.ptp(plane.stress_drop.values) > 0 for plane in planes(stoch_file))
 
 
+def test_convert_srf_to_stoch_gives_each_plane_its_source(
+    synthetic_srf: SrfFile,
+) -> None:
+    """Each plane takes its own source's stress parameter, and is labelled with it."""
+    profile = {"depth_km": [0.0, 10.0], "values": [10.0, 110.0]}
+    stoch_file = convert_srf_to_stoch(
+        synthetic_srf, 0.5, 0.5, ["slab", "crustal"], {"crustal": 50.0, "slab": profile}
+    )
+    slab, crustal = planes(stoch_file)
+    assert (slab.attrs["source"], crustal.attrs["source"]) == ("slab", "crustal")
+    assert (crustal.stress_drop.values == 50.0).all()
+    depth = 1.0 + slab["dip"].values * np.sin(np.radians(60.0))
+    assert slab.stress_drop.values[:, 0] == pytest.approx(10.0 + 10.0 * depth)
+
+
 def test_convert_srf_to_stoch_preserves_uniform_slip(synthetic_srf: SrfFile) -> None:
     """A uniform slip distribution down-samples to the same uniform slip."""
     dx = dy = 2.0
     synthetic_srf.points["slip"] = 42.0
-    stoch_file = convert_srf_to_stoch(synthetic_srf, dx, dy, STRESS_DROP)
+    stoch_file = convert(synthetic_srf, dx, dy)
     for i, plane in enumerate(planes(stoch_file)):
         header = synthetic_srf.header.iloc[i]
         # Cells the plane only partially covers are scaled down by the
@@ -295,7 +323,7 @@ def test_convert_srf_to_stoch_preserves_uniform_slip(synthetic_srf: SrfFile) -> 
 def test_convert_srf_to_stoch_grid_covers_the_plane(synthetic_srf: SrfFile) -> None:
     """The stoch grid is the smallest dx by dy grid covering the SRF plane."""
     dx, dy = 2.0, 2.0
-    stoch_file = convert_srf_to_stoch(synthetic_srf, dx, dy, STRESS_DROP)
+    stoch_file = convert(synthetic_srf, dx, dy)
     for i, plane in enumerate(planes(stoch_file)):
         header = synthetic_srf.header.iloc[i]
         assert plane.sizes["strike"] == int(np.ceil(header["len"] / dx))
@@ -312,7 +340,7 @@ def test_convert_srf_to_stoch_rise_is_slip_weighted(two_patch_srf: SrfFile) -> N
     two_patch_srf.points["slip"] = [0.0, 10.0]
     two_patch_srf.points["rise"] = [7.0, 3.0]
 
-    (plane,) = planes(convert_srf_to_stoch(two_patch_srf, 2.0, 2.0, STRESS_DROP))
+    (plane,) = planes(convert(two_patch_srf, 2.0, 2.0))
     assert plane.slip.values.shape == (1, 1)
     assert plane.rise_time.values.item() == pytest.approx(3.0)
 
@@ -328,7 +356,7 @@ def test_convert_srf_to_stoch_trup_is_not_scaled_by_coverage(
     would make the rupture arrive early at the edges of every plane.
     """
     synthetic_srf.points["tinit"] = 5.0
-    stoch_file = convert_srf_to_stoch(synthetic_srf, dx, dy, STRESS_DROP)
+    stoch_file = convert(synthetic_srf, dx, dy)
     for plane in planes(stoch_file):
         assert plane.rupture_time.values == pytest.approx(5.0, rel=1e-5)
 
@@ -339,14 +367,14 @@ def test_convert_srf_to_stoch_trup_matches_a_uniform_average(
     """A cell covering the whole plane gets the mean rupture time of the plane."""
     two_patch_srf.points["tinit"] = [4.0, 6.0]
 
-    (plane,) = planes(convert_srf_to_stoch(two_patch_srf, 2.0, 2.0, STRESS_DROP))
+    (plane,) = planes(convert(two_patch_srf, 2.0, 2.0))
     assert plane.rupture_time.values.item() == pytest.approx(5.0)
 
 
 def test_convert_srf_to_stoch_zero_slip_rise(synthetic_srf: SrfFile) -> None:
     """Cells with no slip get a nominal (non-zero) rise time."""
     synthetic_srf.points["slip"] = 0.0
-    stoch_file = convert_srf_to_stoch(synthetic_srf, 2.0, 2.0, STRESS_DROP)
+    stoch_file = convert(synthetic_srf, 2.0, 2.0)
     for plane in planes(stoch_file):
         assert (plane.slip.values == 0).all()
         assert plane.rise_time.values == pytest.approx(1e-5)
@@ -355,7 +383,7 @@ def test_convert_srf_to_stoch_zero_slip_rise(synthetic_srf: SrfFile) -> None:
 def test_average_rake_is_in_degrees(synthetic_srf: SrfFile) -> None:
     """The stoch header rake is a bearing in degrees, not radians."""
     synthetic_srf.points["rake"] = 185.0
-    stoch_file = convert_srf_to_stoch(synthetic_srf, 2.0, 2.0, STRESS_DROP)
+    stoch_file = convert(synthetic_srf, 2.0, 2.0)
     for plane in planes(stoch_file):
         assert plane.attrs["rake"] == pytest.approx(185.0, abs=1e-3)
 
@@ -484,9 +512,7 @@ def test_convert_srf_to_stoch_exact_resolution_has_no_sliver_cell(
     almost entirely empty, cell.
     """
     # 2.7 / (2.7 / 31) is 31.000000000000004 in floating point.
-    (_, plane) = planes(
-        convert_srf_to_stoch(synthetic_srf, 2.7 / 31, 1.5 / 3, STRESS_DROP)
-    )
+    (_, plane) = planes(convert(synthetic_srf, 2.7 / 31, 1.5 / 3))
     assert plane.sizes["strike"] == 31
     assert plane.sizes["dip"] == 3
 
@@ -530,15 +556,39 @@ def test_stoch_config_rejects_bad_values(bad: dict[str, float]) -> None:
 # --- Integration -------------------------------------------------------------
 
 
+POINT = sources.Point.from_lat_lon_depth(
+    np.array([-43.5, 172.0, 5000.0]),
+    length_m=1000.0,
+    width_m=1000.0,
+    strike=45.0,
+    dip=60.0,
+    dip_dir=135.0,
+)
+
+
+def write_sources(
+    realisation_ffp: Path, names: list[str], segments: dict[str, dict] | None = None
+) -> None:
+    """Give a realisation these sources, and their own `hf` tables."""
+    realisations.SourceConfig(
+        source_geometries=dict.fromkeys(names, POINT)
+    ).write_to_realisation(realisation_ffp)
+    dataclasses.replace(
+        realisations.HFConfig.read_from_defaults(defaults.DefaultsVersion.v24_2_2_1),
+        segments=segments or {},
+    ).write_to_realisation(realisation_ffp)
+
+
 @pytest.fixture
 def realisation_ffp(tmp_path: Path) -> Path:
-    """A realisation using the default stoch configuration."""
+    """A realisation of one source using the default stoch configuration."""
     realisation_ffp = tmp_path / "realisation.json"
     realisations.RealisationMetadata(
         name="generate stoch test",
         version="1",
         defaults_version=defaults.DefaultsVersion.v24_2_2_1,
     ).write_to_realisation(realisation_ffp)
+    write_sources(realisation_ffp, ["a"])
     return realisation_ffp
 
 
@@ -598,9 +648,86 @@ def test_generate_stoch_smoke(
         assert (plane.rise_time.values > 0).all()
         # The realisation's single stress parameter fills every subfault.
         assert (plane.stress_drop.values == stress_drop).all()
+        # The SRF names no sources, and the realisation has one.
+        assert plane.attrs["source"] == "a"
     # The written file stores the slip model at full precision, so the moment
     # survives the round trip.
     assert_moment_preserved(srf_file, xr.open_datatree(stoch_ffp, engine="h5netcdf"))
+
+
+def write_srf_naming_sources(
+    srf_ffp: Path, srf_file: SrfFile, plane_sources: list[str]
+) -> None:
+    """Write an SRF with the comment `generate-rupture` names its planes' sources in."""
+    srf_file.version = "2.0"  # The version with comments, which the generator writes.
+    srf_file.points = srf_file.points.assign(vs=3.0e5, den=2.7)
+    srf.write_srf(srf_ffp, srf_file)
+    version, rest = srf_ffp.read_text().split("\n", 1)
+    srf_ffp.write_text(
+        f"{version}\n# {PLANE_SOURCES_COMMENT}{json.dumps(plane_sources)}\n{rest}"
+    )
+
+
+INTERFACE_HF = {"source": {"stress_drop_bars": {"depth_km": [0.0], "values": [85.0]}}}
+
+
+@pytest.mark.parametrize(
+    ("names", "plane_sources", "expected"),
+    [
+        # Named by the SRF: each plane its source's.
+        (["crustal", "interface"], ["interface", "crustal"], [85.0, 50.0]),
+        # Not named, but the sources agree.
+        (["a", "b"], None, [50.0, 50.0]),
+    ],
+)
+def test_generate_stoch_gives_each_plane_its_source(
+    tmp_path: Path,
+    realisation_ffp: Path,
+    synthetic_srf: SrfFile,
+    names: list[str],
+    plane_sources: list[str] | None,
+    expected: list[float],
+) -> None:
+    """Each plane takes its own source's stress parameter."""
+    segments = {"interface": INTERFACE_HF} if "interface" in names else {}
+    write_sources(realisation_ffp, names, segments)
+    srf_ffp = tmp_path / "realisation.srf"
+    stoch_ffp = tmp_path / "stoch.h5"
+    if plane_sources is None:
+        srf.write_srf(srf_ffp, synthetic_srf)
+    else:
+        write_srf_naming_sources(srf_ffp, synthetic_srf, plane_sources)
+
+    result = CliRunner().invoke(
+        app, [str(realisation_ffp), str(srf_ffp), str(stoch_ffp)]
+    )
+    assert result.exit_code == 0, result.output
+
+    _, _, stoch_planes = read_stoch(stoch_ffp)
+    for plane, source, stress_drop in zip(
+        stoch_planes, plane_sources or ["a, b"] * 2, expected, strict=True
+    ):
+        assert plane.attrs["source"] == source
+        assert (plane.stress_drop.values == stress_drop).all()
+
+
+def test_generate_stoch_refuses_unnamed_planes_of_differing_sources(
+    tmp_path: Path, realisation_ffp: Path, synthetic_srf: SrfFile
+) -> None:
+    """Without the SRF naming its planes' sources, they must share a stress parameter."""
+    write_sources(
+        realisation_ffp, ["crustal", "interface"], {"interface": INTERFACE_HF}
+    )
+    srf_ffp = tmp_path / "realisation.srf"
+    srf.write_srf(srf_ffp, synthetic_srf)
+
+    result = CliRunner().invoke(
+        app, [str(realisation_ffp), str(srf_ffp), str(tmp_path / "stoch.h5")]
+    )
+
+    assert isinstance(result.exception, ValueError)
+    message = str(result.exception)
+    assert "crustal" in message and "interface" in message and "85.0" in message
 
 
 def test_read_stoch_keeps_plane_order(tmp_path: Path, synthetic_srf: SrfFile) -> None:
@@ -616,9 +743,7 @@ def test_read_stoch_keeps_plane_order(tmp_path: Path, synthetic_srf: SrfFile) ->
         [synthetic_srf.points.iloc[:n_points]] * 12, ignore_index=True
     )
     stoch_ffp = tmp_path / "stoch.h5"
-    convert_srf_to_stoch(synthetic_srf, 2.0, 2.0, STRESS_DROP).to_netcdf(
-        stoch_ffp, engine="h5netcdf"
-    )
+    convert(synthetic_srf, 2.0, 2.0).to_netcdf(stoch_ffp, engine="h5netcdf")
     _, _, stoch_planes = read_stoch(stoch_ffp)
     assert [p.attrs["longitude"] for p in stoch_planes] == pytest.approx(
         170.0 + np.arange(12)

@@ -17,6 +17,9 @@ that describe them. A point source is drawn on the patch it carries, and the fau
 rupture starts on has its deep rise-time and rupture-speed tapers moved below the
 hypocentre, as genslip moved them. The realisation's jump points are not used.
 
+A source with its own tables (`rupture_generation.segments` and
+`rupture_velocity.segments`) is drawn with them, as the generator's `[segments.<name>]`.
+
 With `rupture_generation.propagation` set to `sampled` or `likeliest`, the generator
 chooses the tree from its jump model instead, rooted at the realisation's hypocentre, and
 the realisation's causality tree is not used for the SRF.
@@ -36,7 +39,7 @@ Inputs
 
 Outputs
 -------
-1. The SRF, its header comments carrying the run record.
+1. The SRF, its header comments carrying the run record and the source of each plane.
 2. Beside it, the fault system (`.geojson`) and the rupture file (`.toml`) it was drawn
    from.
 
@@ -82,6 +85,7 @@ from workflow.realisations import (
     SourceConfig,
     VelocityModel1D,
 )
+from workflow.scripts.generate_stoch import PLANE_SOURCES_COMMENT
 from workflow.velocity_model import NZTM_EPSG
 
 app = typer.Typer()
@@ -317,6 +321,44 @@ def deepened_taper(
     return profile | {"depth_km": [*shallow, *(depth + shift_km for depth in deep)]}
 
 
+def speed_table(rupture_velocity: RuptureVelocity) -> dict[str, Any]:
+    """The generator's `[speed]` table: genslip's rupture-speed profile.
+
+    The front slows to `rvfrac_shal` and `rvfrac_deep` of its speed across each
+    transition, linearly, as genslip's `shal_vrup` and `deep_vrup` do, and is unmodified
+    between them.
+
+    Parameters
+    ----------
+    rupture_velocity : RuptureVelocity
+        The rupture-speed depth profile.
+
+    Returns
+    -------
+    dict
+        The table.
+    """
+    transitions_km = [
+        rupture_velocity.shallow_depth - rupture_velocity.shallow_transition_range,
+        rupture_velocity.shallow_depth + rupture_velocity.shallow_transition_range,
+        rupture_velocity.deep_depth - rupture_velocity.deep_transition_range,
+        rupture_velocity.deep_depth + rupture_velocity.deep_transition_range,
+    ]
+    return {
+        "velocity_fraction": rupture_velocity.rvfrac,
+        "factor": {
+            "type": "profile",
+            "depth_km": transitions_km,
+            "values": [
+                rupture_velocity.rvfrac_shal,
+                1.0,
+                1.0,
+                rupture_velocity.rvfrac_deep,
+            ],
+        },
+    }
+
+
 def build_rupture(
     rupture_generation: RuptureGenerationConfig,
     geometries: dict[str, sources.Plane | sources.Fault],
@@ -333,7 +375,7 @@ def build_rupture(
     Parameters
     ----------
     rupture_generation : RuptureGenerationConfig
-        The generator's own tables, passed through.
+        The generator's own tables, passed through, its segments too.
     geometries : dict of str to sources.Plane or sources.Fault
         The faults, by name, which place the hypocentre at depth.
     rupture_propagation : RupturePropagationConfig
@@ -345,7 +387,7 @@ def build_rupture(
     velocity_model_1d : VelocityModel1D
         The 1D velocity model the rupture propagates through.
     rupture_velocity : RuptureVelocity
-        The rupture-speed depth profile.
+        The rupture-speed depth profile, and each source's own (its segments).
     seeds : Seeds
         Supplies the rupture seed.
     geometry_path : Path
@@ -359,15 +401,17 @@ def build_rupture(
     Raises
     ------
     ValueError
-        If the rupture velocity varies with slip, which the generator does not model.
+        If the rupture velocity varies with slip, which the generator does not model,
+        or a segment names no source.
     """
-    if rupture_velocity.rvfrac_slip_sig is not None:
+    velocities = rupture_velocity.for_sources(geometries)
+    initial_fault = rupture_propagation.initial_fault
+    if any(velocity.rvfrac_slip_sig is not None for velocity in velocities.values()):
         raise ValueError(
             "rupture_velocity.rvfrac_slip_sig is set, and the rupture generator has no "
             "rupture speed that varies with slip. Use realisation-to-srf."
         )
 
-    initial_fault = rupture_propagation.initial_fault
     strike_fraction, dip_fraction = (
         float(value) for value in rupture_propagation.hypocentre
     )
@@ -381,27 +425,13 @@ def build_rupture(
         "density_g_cm3": model["rho"].astype(float).tolist(),
     }
 
-    # genslip's shal_vrup and deep_vrup: the front slows to these fractions of its
-    # speed across each transition, linearly, and is unmodified between them.
-    transitions_km = [
-        rupture_velocity.shallow_depth - rupture_velocity.shallow_transition_range,
-        rupture_velocity.shallow_depth + rupture_velocity.shallow_transition_range,
-        rupture_velocity.deep_depth - rupture_velocity.deep_transition_range,
-        rupture_velocity.deep_depth + rupture_velocity.deep_transition_range,
-    ]
-    speed = {
-        "velocity_fraction": rupture_velocity.rvfrac,
-        "factor": {
-            "type": "profile",
-            "depth_km": transitions_km,
-            "values": [
-                rupture_velocity.rvfrac_shal,
-                1.0,
-                1.0,
-                rupture_velocity.rvfrac_deep,
-            ],
-        },
+    speed = speed_table(rupture_velocity)
+    # A source's own tables, and its own speed where its rupture velocity is its own.
+    segments = {
+        name: dict(tables) for name, tables in rupture_generation.segments.items()
     }
+    for name in rupture_velocity.segments:
+        segments.setdefault(name, {})["speed"] = speed_table(velocities[name])
 
     rupture: dict[str, Any] = {
         "seed": seeds.genslip_seed,
@@ -443,18 +473,18 @@ def build_rupture(
         )[2]
         / 1000.0
     )
-    overrides = {}
-    for table, factor in (
-        ("rise", rupture_generation.rise.get("factor")),
-        ("speed", speed["factor"]),
-    ):
+    # It starts from its own tables, and its segment keeps the rest of them.
+    initial = segments.setdefault(initial_fault, {})
+    for table in ("rise", "speed"):
+        factor = (rupture[table] | initial.get(table, {})).get("factor")
         deepened = (
             None if factor is None else deepened_taper(factor, hypocentre_depth_km)
         )
         if deepened is not None:
-            overrides[table] = {"factor": deepened}
-    if overrides:
-        rupture["segments"] = {initial_fault: overrides}
+            initial[table] = initial.get(table, {}) | {"factor": deepened}
+    segments = {name: tables for name, tables in segments.items() if tables}
+    if segments:
+        rupture["segments"] = segments
 
     propagation = propagation_table(
         rupture_generation, rupture_propagation, len(geometries)
@@ -687,6 +717,15 @@ def generate_rupture(realisation_ffp: Path, srf_ffp: Path) -> None:
         comments=[
             *run_record(rupture_ffp, config).splitlines(),
             "medium = NZCVM (nzcvm layers less backus, below topography), not [medium]",
+            # The SRF's planes, as `write_rupture` orders them, name no source.
+            PLANE_SOURCES_COMMENT
+            + json.dumps(
+                [
+                    name
+                    for name, segment in drawn.items()
+                    for _ in segment.geometry.plane_cells
+                ]
+            ),
         ],
     )
     log_utils.get_logger(__name__).info("Wrote SRF", srf=str(srf_ffp))

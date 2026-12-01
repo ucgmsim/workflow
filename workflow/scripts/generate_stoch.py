@@ -7,15 +7,19 @@ the uniform subfault grid the HF code simulates, with a stress parameter for eve
 
 Inputs
 ------
-A realisation file containing a metadata configuration, and a generated SRF file.
+A realisation file containing a metadata configuration and sources, and a generated SRF
+file. Each plane takes its source's stress parameter (`hf.segments`), which the SRF names
+in a comment `generate-rupture` writes. An SRF without it, such as genslip's, gives every
+plane the one stress parameter all sources share.
 
 Outputs
 -------
 An HDF5 file, written by xarray as a `DataTree`, holding the down-sampled SRF. The root group
 carries the subfault size shared by every plane (`dx` and `dy`, km) and has one child group
 per plane, `plane_0`, `plane_1`, ..., in SRF order. Each plane group has the plane geometry
-as attributes (`longitude`, `latitude`, `strike`, `dip`, `rake`, `dtop`, `shypo`, `dhypo`)
-and four `(dip, strike)` grids: `slip` (cm), `rise_time` (s), `rupture_time` (s) and
+as attributes (`longitude`, `latitude`, `strike`, `dip`, `rake`, `dtop`, `shypo`, `dhypo`),
+the `source` it belongs to (the sources, comma-separated, when the SRF does not say), and
+four `(dip, strike)` grids: `slip` (cm), `rise_time` (s), `rupture_time` (s) and
 `stress_drop` (bars). The `strike` coordinate is the centre of each subfault along strike
 from the top-centre of the plane, and `dip` the centre down dip from its top edge (km). Read
 it with `xarray.open_datatree`.
@@ -33,7 +37,9 @@ For More Help
 See the output of `generate-stoch --help` or `workflow.scripts.generate_stoch`.
 """
 
+import json
 import math
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -41,14 +47,24 @@ import numpy as np
 import scipy.sparse as sp
 import typer
 import xarray as xr
+from srf import read_comments
 
 from qcore import cli
 from source_modelling import srf
 from source_modelling.srf import SrfFile
 from workflow import log_utils, realisations
-from workflow.realisations import HFConfig, RealisationMetadata, StochConfig
+from workflow.realisations import (
+    HFConfig,
+    RealisationMetadata,
+    SourceConfig,
+    StochConfig,
+)
 
 app = typer.Typer()
+
+PLANE_SOURCES_COMMENT = "plane_sources = "
+"""Starts the SRF comment that `generate-rupture` writes: the source of each plane, in
+SRF order, as a JSON list."""
 
 
 def _box_average_matrix(
@@ -183,7 +199,11 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> float:
 
 
 def convert_srf_to_stoch(
-    srf_file: SrfFile, dx: float, dy: float, stress_drop_bars: float | dict[str, Any]
+    srf_file: SrfFile,
+    dx: float,
+    dy: float,
+    sources: Sequence[str],
+    stress_drop_bars: Mapping[str, float | dict[str, Any]],
 ) -> xr.DataTree:
     """Down-sample an SRF file into a stoch slip model by box-averaging slip, tinit and rise.
 
@@ -195,10 +215,12 @@ def convert_srf_to_stoch(
         The desired strike-resolution for the output slip model.
     dy : float
         The desired dip-resolution for the output slip model.
-    stress_drop_bars : float or dict
-        The stress parameter given to every subfault, or a profile of it
-        (``depth_km`` and ``values``) interpolated at each subfault's depth and
-        held constant beyond its ends.
+    sources : Sequence[str]
+        The source of each plane, in SRF order.
+    stress_drop_bars : Mapping[str, float or dict]
+        Each source's stress parameter, by name: one value for every subfault, or a
+        profile of it (``depth_km`` and ``values``) interpolated at each subfault's
+        depth and held constant beyond its ends.
 
     Returns
     -------
@@ -207,7 +229,7 @@ def convert_srf_to_stoch(
         describes.
     """
     planes = {}
-    for i, segment in enumerate(srf_file.segments):
+    for i, (segment, source) in enumerate(zip(srf_file.segments, sources, strict=True)):
         header = srf_file.header.iloc[i].astype(np.float32)
         nstk, ndip = int(header["nstk"]), int(header["ndip"])
 
@@ -244,15 +266,18 @@ def convert_srf_to_stoch(
         # The plane geometry at full precision, which the stoch text format rounded.
         geometry = srf_file.header.iloc[i]
         dip_km = (np.arange(ny) + 0.5) * dy
-        if isinstance(stress_drop_bars, dict):
+        stress_drop_profile = stress_drop_bars[source]
+        if isinstance(stress_drop_profile, dict):
             depth_km = float(geometry["dtop"]) + dip_km * np.sin(
                 np.radians(float(geometry["dip"]))
             )
             stress_drop = np.interp(
-                depth_km, stress_drop_bars["depth_km"], stress_drop_bars["values"]
+                depth_km,
+                stress_drop_profile["depth_km"],
+                stress_drop_profile["values"],
             )
         else:
-            stress_drop = np.full(ny, stress_drop_bars)
+            stress_drop = np.full(ny, stress_drop_profile)
         planes[f"plane_{i}"] = xr.Dataset(
             {
                 "slip": (dims, slip_grid, {"units": "cm"}),
@@ -282,11 +307,31 @@ def convert_srf_to_stoch(
                 "dtop": float(geometry["dtop"]),
                 "shypo": float(geometry["shyp"]),
                 "dhypo": float(geometry["dhyp"]),
+                "source": source,
             },
         )
     return xr.DataTree.from_dict(
         {"/": xr.Dataset(attrs={"dx": dx, "dy": dy}), **planes}
     )
+
+
+def plane_sources(srf_ffp: Path) -> list[str] | None:
+    """Read the source of each plane of an SRF, from the comment `generate-rupture` writes.
+
+    Parameters
+    ----------
+    srf_ffp : Path
+        Path to the SRF.
+
+    Returns
+    -------
+    list[str] or None
+        The source of each plane, in SRF order, or None if the SRF does not say.
+    """
+    for comment in read_comments(srf_ffp):
+        if comment.startswith(PLANE_SOURCES_COMMENT):
+            return json.loads(comment.removeprefix(PLANE_SOURCES_COMMENT))
+    return None
 
 
 _CELL_TOLERANCE = 1e-9
@@ -412,7 +457,14 @@ def generate_stoch(
         realisation_ffp, metadata.defaults_version
     )
 
+    names = list(SourceConfig.read_from_realisation(realisation_ffp).source_geometries)
+    hf = hf_config.for_sources(names)
     srf_file = srf.read_srf(srf_ffp)
+    sources = plane_sources(srf_ffp)
+    if sources is None:
+        # Every plane takes the values its sources share, as it could be any of them.
+        sources = [", ".join(names)] * len(srf_file.header)
+        hf = {sources[0]: realisations.agreed(hf)}
     lengths = srf_file.header["len"].to_numpy(dtype=np.float64)
     widths = srf_file.header["wid"].to_numpy(dtype=np.float64)
     dx = stoch_resolution(
@@ -431,7 +483,13 @@ def generate_stoch(
         stoch_config.stoch_min_dy,
         stoch_config.stoch_max_dy,
     )
-    stoch = convert_srf_to_stoch(srf_file, dx, dy, hf_config.source["stress_drop_bars"])
+    stoch = convert_srf_to_stoch(
+        srf_file,
+        dx,
+        dy,
+        sources,
+        {name: config.source["stress_drop_bars"] for name, config in hf.items()},
+    )
     stoch.to_netcdf(stoch_ffp, engine="h5netcdf")
 
     realisations.append_log_entry(realisation_ffp)

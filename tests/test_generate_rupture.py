@@ -37,7 +37,7 @@ from workflow.realisations import (
     SourceConfig,
     VelocityModel1D,
 )
-from workflow.scripts import generate_rupture
+from workflow.scripts import generate_rupture, generate_stoch
 
 VERSION = defaults.DefaultsVersion.v26_7_1Hz
 
@@ -558,11 +558,14 @@ def test_srf_carries_the_velocity_model(
 ) -> None:
     """Every SRF point has the shear speed and density NZCVM gives at it."""
     realisation_ffp = tmp_path / "realisation.json"
-    # Two faults in NZCVM's synthetic world, so the rupture jumps between them.
+    # Two faults in NZCVM's synthetic world, so the rupture jumps between them. The
+    # first is traced in two legs, so it is two planes.
     _write_realisation(
         realisation_ffp,
         {
-            "sw": _fault([(-43.50, 172.20), (-43.55, 172.30)], 60.0, 200.0),
+            "sw": _fault(
+                [(-43.50, 172.20), (-43.525, 172.25), (-43.55, 172.30)], 60.0, 200.0
+            ),
             "ne": _fault([(-43.58, 172.35), (-43.63, 172.45)], 45.0, 30.0),
         },
         {"sw": None, "ne": "sw"},
@@ -591,29 +594,43 @@ def test_srf_carries_the_velocity_model(
     np.testing.assert_allclose(points["vs"] / 100.0, expected["vs"], rtol=1e-3)
     np.testing.assert_allclose(points["den"], expected["rho"] / 1000.0, rtol=1e-3)
     assert points["vs"].nunique() > 1
+    # The SRF names each plane's source, for generate-stoch.
+    assert generate_stoch.plane_sources(srf_ffp) == ["sw", "sw", "ne"]
 
 
-def test_slab_source_overrides_reach_the_generator(tmp_path: Path) -> None:
-    """A slab source's rise-time and rupture-speed defaults pass the generator's reader."""
+INTERFACE = defaults.source_overrides(VERSION, "interface", 20.0)
+
+
+def _draw(rupture_path: Path) -> tuple[rupture_config.Scenario, Any]:
+    scenario = rupture_config.build(rupture_config.load(rupture_path))
+    return scenario, generate(
+        scenario.realisation,
+        scenario.medium,
+        scenario.sources,
+        scenario.model,
+        seed=scenario.seed,
+        jump_propagation_model=scenario.jump_model,
+    )
+
+
+def test_sources_are_drawn_with_their_own_tables(tmp_path: Path) -> None:
+    """An interface source beside a crustal one is drawn with its own slip, rise and
+    rupture speed, through the generator's strict reader."""
     realisation_ffp = tmp_path / "realisation.json"
-    point = _point(50000.0)
+    _write_realisation(
+        realisation_ffp, {"sw": SOUTH_WEST, "ne": NORTH_EAST}, {"sw": None, "ne": "sw"}
+    )
+    crustal_path = tmp_path / "crustal.toml"
+    generate_rupture.write_rupture_input(
+        realisation_ffp, tmp_path / "faults.geojson", crustal_path
+    )
     for config in (
-        RealisationMetadata(
-            name="test", version="1", tag="test", defaults_version=VERSION
-        ),
-        SourceConfig(
-            source_geometries={"point": point},
-            default_overrides=defaults.source_overrides(VERSION, "slab", 50.0),
-        ),
-        RupturePropagationConfig(
-            rupture_causality_tree={"point": None},
-            jump_points={},
-            hypocentre=np.array([0.5, 0.5]),
-        ),
-        Magnitudes(magnitudes={"point": BoldM(6.0)}),
-        Rakes(rakes={"point": 90.0}),
+        RuptureGenerationConfig.read_from_realisation(realisation_ffp),
+        RuptureVelocity.read_from_defaults(VERSION),
     ):
-        config.write_to_realisation(realisation_ffp)
+        dataclasses.replace(
+            config, segments={"ne": INTERFACE[config._config_key]}
+        ).write_to_realisation(realisation_ffp)
     rupture_path = tmp_path / "rupture.toml"
 
     generate_rupture.write_rupture_input(
@@ -621,5 +638,89 @@ def test_slab_source_overrides_reach_the_generator(tmp_path: Path) -> None:
     )
 
     config = rupture_config.load(rupture_path)
-    assert config.rise.slip_coefficient == pytest.approx(1.1 - 0.44 * 20 / 120)
-    assert RuptureVelocity.read_from_realisation(realisation_ffp).rvfrac == 0.9
+    assert set(config.segments) == {"ne"}
+    interface = config.segments["ne"]
+    assert interface.slip is not None and interface.rise is not None
+    assert interface.slip.coefficient_of_variation == 0.85
+    assert interface.rise.coefficient_of_variation == 0.85
+    assert interface.speed is not None and interface.speed.velocity_fraction == 0.75
+    assert config.slip.coefficient_of_variation == 0.75
+    assert config.speed.velocity_fraction == 0.8
+
+    # Drawn, the interface's front is 0.75 / 0.8 as fast as the crustal defaults draw it
+    # where neither tapers it (8 to 15 km), and the crustal fault is drawn as before.
+    scenario, drawn = _draw(rupture_path)
+    _, crustal = _draw(crustal_path)
+    assert isinstance(scenario.model, dict)
+    assert scenario.model["ne"].slip == interface.slip
+    depth = drawn["ne"].geometry.centres[..., 2]
+    untapered = (depth > 8.0) & (depth < 15.0)
+    assert untapered.any()
+    np.testing.assert_allclose(
+        drawn["ne"].speed_km_s[untapered],
+        0.75 / 0.8 * crustal["ne"].speed_km_s[untapered],
+    )
+    np.testing.assert_array_equal(drawn["sw"].slip_m, crustal["sw"].slip_m)
+
+
+def test_initial_fault_tapers_deepen_from_its_own_tables() -> None:
+    """The fault the rupture starts on deepens its own tapers, and keeps its own tables."""
+    deep = _fault([(-42.0, 172.0), (-42.05, 172.1)], 90.0, 0.0, bottom_km=30.0)
+    rupture_generation = dataclasses.replace(
+        RuptureGenerationConfig.read_from_defaults(VERSION),
+        segments={"deep": {"rise": {"slip_coefficient": 0.9}}},
+    )
+    rupture_velocity = dataclasses.replace(
+        RuptureVelocity.read_from_defaults(VERSION),
+        segments={"deep": {"rvfrac": 0.7, "deep_depth": 20.0}},
+    )
+    rupture = generate_rupture.build_rupture(
+        rupture_generation,
+        {"deep": deep, "other": NORTH_EAST},
+        RupturePropagationConfig(
+            rupture_causality_tree={"deep": None, "other": "deep"},
+            jump_points={},
+            # 24 km down a vertical fault 30 km wide.
+            hypocentre=np.array([0.5, 0.8]),
+        ),
+        Magnitudes(magnitudes={"deep": BoldM(6.5), "other": BoldM(6.0)}),
+        Rakes(rakes={"deep": 90.0, "other": 90.0}),
+        VelocityModel1D.read_from_defaults(VERSION),
+        rupture_velocity,
+        Seeds.random_seeds(),
+        Path("faults.geojson"),
+    )
+    (initial,) = rupture["segments"].values()
+    assert initial["rise"] == {
+        "slip_coefficient": 0.9,
+        "factor": rupture["rise"]["factor"] | {"depth_km": [5.0, 8.0, 24.0, 29.0]},
+    }
+    # Its own deep taper, from 17.5 to 22.5 km, starts at the hypocentre.
+    assert initial["speed"]["velocity_fraction"] == 0.7
+    assert initial["speed"]["factor"]["depth_km"] == pytest.approx(
+        [5.0, 8.0, 24.0, 29.0]
+    )
+    assert rupture["speed"]["velocity_fraction"] == 0.8
+
+
+def test_segments_of_no_source_are_refused() -> None:
+    """A rupture speed for a source the realisation doesn't have fails loudly."""
+    with pytest.raises(ValueError, match="elsewhere"):
+        generate_rupture.build_rupture(
+            RuptureGenerationConfig.read_from_defaults(VERSION),
+            {"a": NORTH_EAST},
+            RupturePropagationConfig(
+                rupture_causality_tree={"a": None},
+                jump_points={},
+                hypocentre=np.array([0.5, 0.5]),
+            ),
+            Magnitudes(magnitudes={"a": BoldM(6.0)}),
+            Rakes(rakes={"a": 90.0}),
+            VelocityModel1D.read_from_defaults(VERSION),
+            dataclasses.replace(
+                RuptureVelocity.read_from_defaults(VERSION),
+                segments={"elsewhere": INTERFACE["rupture_velocity"]},
+            ),
+            Seeds.random_seeds(),
+            Path("faults.geojson"),
+        )

@@ -1,3 +1,4 @@
+import dataclasses
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -9,7 +10,14 @@ from gm_models.constants import TectType
 from source_modelling import focal_mechanism, magnitude_scaling, sources
 from workflow import defaults
 from workflow.defaults import DefaultsVersion
-from workflow.realisations import EmpiricalParameters, Rakes, SourceConfig
+from workflow.realisations import (
+    EmpiricalParameters,
+    HFConfig,
+    Rakes,
+    RuptureGenerationConfig,
+    RuptureVelocity,
+    SourceConfig,
+)
 from workflow.scripts import gcmt_to_realisation
 
 SOLUTIONS = pd.DataFrame(
@@ -146,7 +154,7 @@ def test_gcmt_to_realisation_source_defaults(
     expected_type: focal_mechanism.TectonicType,
     relation: str,
 ) -> None:
-    """The tectonic type picks the scaling relation and the source's default overrides."""
+    """The tectonic type picks the scaling relation and the source's own defaults."""
     solutions_ffp = tmp_path / "solutions.csv"
     SOLUTIONS.to_csv(solutions_ffp, index=False)
     realisation_ffp = tmp_path / "realisation.json"
@@ -168,27 +176,29 @@ def test_gcmt_to_realisation_source_defaults(
 
     assert scaling.call_args.args[0] == relation
     depth_km = SOLUTIONS.loc[SOLUTIONS["PublicID"] == event_id, "CD"].item()
-    assert SourceConfig.read_from_realisation(
-        realisation_ffp
-    ).default_overrides == defaults.source_overrides(
+    overrides = defaults.source_overrides(
         DefaultsVersion.v24_2_2_1, expected_type.value, depth_km
     )
-
-
-def test_crustal_gcmt_realisation_has_no_overrides(tmp_path: Path) -> None:
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
-    realisation_ffp = tmp_path / "realisation.json"
-
-    gcmt_to_realisation.gcmt_to_realisation(
-        "2016p858000",
-        DefaultsVersion.v24_2_2_1,
-        realisation_ffp,
-        gcmt_to_realisation.SourceType.FINITE_FAULT,
-        solution_origin=solutions_ffp,
-    )
-
-    assert "default_overrides" not in json.loads(realisation_ffp.read_text())["sources"]
+    realisation = json.loads(realisation_ffp.read_text())
+    # Crustal events write no more sections than before there were overrides.
+    assert set(realisation) == {
+        "metadata",
+        "sources",
+        "rupture_propagation",
+        "magnitudes",
+        "rakes",
+        "empirical",
+        "log_trail",
+        *overrides,
+    }
+    # Each overridden section is the defaults, with the source's own values as its
+    # segment table.
+    for config in (RuptureGenerationConfig, RuptureVelocity, HFConfig):
+        if config._config_key in overrides:
+            assert config.read_from_realisation(realisation_ffp) == dataclasses.replace(
+                config.read_from_defaults(DefaultsVersion.v24_2_2_1),
+                segments={event_id: overrides[config._config_key]},
+            )
 
 
 def test_gcmt_to_realisation_warns_below_scaling_range(tmp_path: Path) -> None:

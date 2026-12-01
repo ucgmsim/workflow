@@ -1,3 +1,4 @@
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,6 +20,8 @@ from hf_simulation import (
     SlipModel,
     VelocityModel1D,
 )
+from workflow import defaults
+from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     HFConfig,
     RuptureVelocity,
@@ -59,7 +62,7 @@ def test_build_config_mirrors_the_realisation() -> None:
     # A bounding box is not needed to read one field off it.
     domain = SimpleNamespace(duration=100.0)
 
-    config = hf_sim._build_config(hf_config, rupture_velocity, domain)  # ty: ignore[invalid-argument-type]
+    config = hf_sim._build_config(hf_config, rupture_velocity, domain, ["a"])  # ty: ignore[invalid-argument-type]
 
     # Splatted through unchanged.
     assert config.source.corner_frequency_constant == 2.5
@@ -77,6 +80,77 @@ def test_build_config_mirrors_the_realisation() -> None:
     assert config.source.rupture_velocity.sigma == 0.1
     # Left out: generate-stoch writes it per subfault into the slip model instead.
     assert not hasattr(config.source, "stress_drop_bars")
+
+
+VERSION = DefaultsVersion.v26_7_1Hz
+SLAB = defaults.source_overrides(VERSION, "slab", 50.0)
+
+
+def test_build_config_takes_the_values_every_source_shares() -> None:
+    """A slab source's own rupture velocity reaches the simulation, and its stress
+    parameter, which `generate-stoch` applies per subfault, may differ from another's."""
+    slab = {
+        "slab": SLAB["rupture_velocity"],
+        "other_slab": SLAB["rupture_velocity"],
+    }
+    rupture_velocity = dataclasses.replace(
+        RuptureVelocity.read_from_defaults(VERSION), segments=slab
+    )
+    hf_config = dataclasses.replace(
+        HFConfig.read_from_defaults(VERSION),
+        segments={
+            "slab": SLAB["hf"],
+            "other_slab": {"source": {"stress_drop_bars": 1.0}},
+        },
+    )
+    config = hf_sim._build_config(
+        hf_config,
+        rupture_velocity,
+        SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
+        ["slab", "other_slab"],
+    )
+    assert config.source.rupture_velocity.fraction == 0.9
+    assert config.source.rupture_velocity.shallow == 1.0
+
+
+@pytest.mark.parametrize("section", ["rupture_velocity", "hf"])
+def test_build_config_refuses_sources_that_differ(section: str) -> None:
+    """The simulation takes one rupture velocity, and one `hf` less the stress
+    parameter, for the whole event."""
+    segments = {
+        "rupture_velocity": {"slab": SLAB["rupture_velocity"]},
+        "hf": {"slab": {"source": {"corner_frequency_constant": 3.0}}},
+    }
+    rupture_velocity = dataclasses.replace(
+        RuptureVelocity.read_from_defaults(VERSION),
+        segments=segments["rupture_velocity"] if section == "rupture_velocity" else {},
+    )
+    hf_config = dataclasses.replace(
+        HFConfig.read_from_defaults(VERSION),
+        segments=segments["hf"] if section == "hf" else {},
+    )
+    with pytest.raises(ValueError, match=rf"sources' {section} differ") as error:
+        hf_sim._build_config(
+            hf_config,
+            rupture_velocity,
+            SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
+            ["slab", "crustal"],
+        )
+    assert "slab:" in str(error.value) and "crustal:" in str(error.value)
+
+
+def test_build_config_refuses_segments_of_no_source() -> None:
+    rupture_velocity = dataclasses.replace(
+        RuptureVelocity.read_from_defaults(VERSION),
+        segments={"elsewhere": SLAB["rupture_velocity"]},
+    )
+    with pytest.raises(ValueError, match="elsewhere"):
+        hf_sim._build_config(
+            HFConfig.read_from_defaults(VERSION),
+            rupture_velocity,
+            SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
+            ["slab"],
+        )
 
 
 def test_build_slip_model_reads_every_grid_from_the_stoch_file(

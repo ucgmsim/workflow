@@ -383,16 +383,34 @@ FAULT_SCHEMA = Schema(
 
 
 SOURCE_SCHEMA = Schema(
-    {
-        "source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)},
-        Optional(
-            Literal(
-                "default_overrides",
-                description="Default values the source sets for other sections, keyed by section",
-            )
-        ): {str: {str: object}},
-    }
+    {"source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)}}
 )
+
+
+def _with_segments(section: Schema, table: dict | None = None) -> Schema:
+    """A section's schema with optional `segments`: each source's own `table` by name.
+
+    The table is the section's with every key optional when not given.
+    """
+    return Schema(
+        section.schema
+        | {
+            Optional(
+                Literal(
+                    "segments",
+                    description="Each source's own values, by source name, over the section's",
+                )
+            ): {str: _partial(section.schema) if table is None else table}
+        }
+    )
+
+
+def _partial(table: dict) -> dict:
+    """A section's table with every key optional, its nested tables' too."""
+    return {
+        Optional(key): _partial(value) if isinstance(value, dict) else value
+        for key, value in table.items()
+    }
 
 
 POINT_SOURCE_PARAMS_SCHEMA = Schema(
@@ -419,38 +437,40 @@ POINT_SOURCE_PARAMS_SCHEMA = Schema(
     )
 )
 
-RUPTURE_VELOCITY_SCHEMA = Schema(
-    {
-        Literal("rvfrac", description="Rupture velocity factor (rupture : Vs)"): And(
-            NUMBER, _is_positive
-        ),
-        Literal("rvfrac_shal", description="Rupture velocity at shallow depths"): And(
-            NUMBER, _is_positive
-        ),
-        Literal("rvfrac_deep", description="Rupture velocity at depth"): And(
-            NUMBER, _is_positive
-        ),
-        Literal(
-            "rvfrac_slip_sig",
-            description="Rupture velocity fraction slip sigma (null = disabled).",
-        ): Or(And(NUMBER, _is_non_negative), None),
-        Literal(
-            "shallow_depth",
-            description="Shallow transition depth.",
-        ): And(NUMBER, _is_positive),
-        Literal(
-            "shallow_transition_range",
-            description="Shallow transition depth transition range.",
-        ): And(NUMBER, _is_positive),
-        Literal(
-            "deep_depth",
-            description="Deep transition depth.",
-        ): And(NUMBER, _is_positive),
-        Literal(
-            "deep_transition_range",
-            description="Deep transition depth transition range.",
-        ): And(NUMBER, _is_positive),
-    }
+RUPTURE_VELOCITY_SCHEMA = _with_segments(
+    Schema(
+        {
+            Literal(
+                "rvfrac", description="Rupture velocity factor (rupture : Vs)"
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "rvfrac_shal", description="Rupture velocity at shallow depths"
+            ): And(NUMBER, _is_positive),
+            Literal("rvfrac_deep", description="Rupture velocity at depth"): And(
+                NUMBER, _is_positive
+            ),
+            Literal(
+                "rvfrac_slip_sig",
+                description="Rupture velocity fraction slip sigma (null = disabled).",
+            ): Or(And(NUMBER, _is_non_negative), None),
+            Literal(
+                "shallow_depth",
+                description="Shallow transition depth.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "shallow_transition_range",
+                description="Shallow transition depth transition range.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "deep_depth",
+                description="Deep transition depth.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "deep_transition_range",
+                description="Deep transition depth transition range.",
+            ): And(NUMBER, _is_positive),
+        }
+    )
 )
 
 SRF_SCHEMA = Schema(
@@ -1126,89 +1146,105 @@ JUMP_REACHES = ("sampled", "reference")
 RUPTURE_PROPAGATIONS = ("predetermined", "sampled", "likeliest")
 """Where the rupture's tree comes from: the generator's `[propagation]` `type`."""
 
-RUPTURE_GENERATION_SCHEMA = Schema(
-    {
-        Literal(
-            "spacing_km",
-            description="Subfault size (km). Not the simulation grid spacing.",
-        ): And(NUMBER, _is_positive),
-        Literal(
-            "slip", description="The slip field ([slip])"
-        ): _RUPTURE_GENERATOR_TABLE,
-        Literal("rise", description="Rise time ([rise])"): _RUPTURE_GENERATOR_TABLE,
-        Literal("rake", description="Rake ([rake])"): _RUPTURE_GENERATOR_TABLE,
-        Literal(
-            "perturbation",
-            description="Onset displacement off the coherent front ([perturbation])",
-        ): _RUPTURE_GENERATOR_TABLE,
-        Literal(
-            "pulse", description="Slip-rate sampling and shape ([pulse])"
-        ): _RUPTURE_GENERATOR_TABLE,
-        Literal(
-            "jump",
-            description="How readily the rupture crosses between faults ([propagation.model])",
-        ): {
+RUPTURE_GENERATION_SCHEMA = _with_segments(
+    Schema(
+        {
+            Literal(
+                "spacing_km",
+                description="Subfault size (km). Not the simulation grid spacing.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "slip", description="The slip field ([slip])"
+            ): _RUPTURE_GENERATOR_TABLE,
+            Literal("rise", description="Rise time ([rise])"): _RUPTURE_GENERATOR_TABLE,
+            Literal("rake", description="Rake ([rake])"): _RUPTURE_GENERATOR_TABLE,
+            Literal(
+                "perturbation",
+                description="Onset displacement off the coherent front ([perturbation])",
+            ): _RUPTURE_GENERATOR_TABLE,
+            Literal(
+                "pulse", description="Slip-rate sampling and shape ([pulse])"
+            ): _RUPTURE_GENERATOR_TABLE,
+            Literal(
+                "jump",
+                description="How readily the rupture crosses between faults ([propagation.model])",
+            ): {
+                Optional(
+                    Literal(
+                        "reach",
+                        description="Draw the widest gap each jump crosses, or take its mean: where each child fault starts no longer depends on the jump's random stream (sampled when absent)",
+                    )
+                ): Or(*JUMP_REACHES),
+                # Optional, so a table that only sets `reach` is still a table.
+                Optional(str): object,
+            },
             Optional(
                 Literal(
-                    "reach",
-                    description="Draw the widest gap each jump crosses, or take its mean: where each child fault starts no longer depends on the jump's random stream (sampled when absent)",
-                )
-            ): Or(*JUMP_REACHES),
-            # Optional, so a table that only sets `reach` is still a table.
-            Optional(str): object,
-        },
-        Optional(
-            Literal(
-                "propagation",
-                description="Which fault triggers which ([propagation] type): the realisation's causality tree (predetermined), a tree drawn from the jump model with the seed (sampled), or the jump model's likeliest tree",
-            ),
-            default="predetermined",
-        ): Or(*RUPTURE_PROPAGATIONS),
-    }
+                    "propagation",
+                    description="Which fault triggers which ([propagation] type): the realisation's causality tree (predetermined), a tree drawn from the jump model with the seed (sampled), or the jump model's likeliest tree",
+                ),
+                default="predetermined",
+            ): Or(*RUPTURE_PROPAGATIONS),
+        }
+    ),
+    # The generator's `[segments.<name>]`, less `speed`, which `rupture_velocity` gives.
+    {
+        Optional(table): _RUPTURE_GENERATOR_TABLE
+        for table in ("slip", "rise", "rake", "perturbation")
+    },
 )
 
-HF_CONFIG_SCHEMA = Schema(
-    {
-        Literal(
-            "source",
-            description="The earthquake source: radiation strength and rupture speed",
-        ): {
+HF_CONFIG_SCHEMA = _with_segments(
+    Schema(
+        {
             Literal(
-                "stress_drop_bars",
-                description="Brune stress parameter: one value, or a profile interpolated at each subfault's depth",
-            ): Or(
-                And(NUMBER, _is_positive),
-                {"depth_km": [NUMBER], "values": [And(NUMBER, _is_positive)]},
-            ),
-            Literal(
-                "corner_frequency_constant", description="c0 of Graves & Pitarka eq. 13"
-            ): NUMBER,
-            Literal(
-                "corner_frequency_alpha",
-                description="c_alpha of the alpha_T adjustment",
-            ): NUMBER,
-            Literal("rupture_velocity", description="Depth-dependent rupture taper"): {
+                "source",
+                description="The earthquake source: radiation strength and rupture speed",
+            ): {
                 Literal(
-                    "sigma", description="Log-normal scatter on the rupture factor"
-                ): And(NUMBER, _is_non_negative),
+                    "stress_drop_bars",
+                    description="Brune stress parameter: one value, or a profile interpolated at each subfault's depth",
+                ): Or(
+                    And(NUMBER, _is_positive),
+                    {"depth_km": [NUMBER], "values": [And(NUMBER, _is_positive)]},
+                ),
+                Literal(
+                    "corner_frequency_constant",
+                    description="c0 of Graves & Pitarka eq. 13",
+                ): NUMBER,
+                Literal(
+                    "corner_frequency_alpha",
+                    description="c_alpha of the alpha_T adjustment",
+                ): NUMBER,
+                Literal(
+                    "rupture_velocity", description="Depth-dependent rupture taper"
+                ): {
+                    Literal(
+                        "sigma", description="Log-normal scatter on the rupture factor"
+                    ): And(NUMBER, _is_non_negative),
+                },
             },
-        },
-        Literal("path", description="Which rays, and how the medium attenuates"): {
-            Literal("rayset", description="ray types 1: direct, 2: moho"): [Or(1, 2)],
-            Literal(
-                "path_duration_model",
-                description="0: GP2010, 1: WUS, 2: ENA, 11: BT2014, 12: BT2015",
-            ): Or(0, 1, 2, 11, 12),
-        },
-        Literal("site", description="The near-surface"): {
-            Literal("fmax_hz", description="High-frequency cutoff"): And(
-                NUMBER, _is_positive
-            ),
-        },
-        Literal("record", description="The shape of the record to produce"): {
-            Literal("dt", description="Sample interval (s)"): And(NUMBER, _is_positive),
-        },
-    }
+            Literal("path", description="Which rays, and how the medium attenuates"): {
+                Literal("rayset", description="ray types 1: direct, 2: moho"): [
+                    Or(1, 2)
+                ],
+                Literal(
+                    "path_duration_model",
+                    description="0: GP2010, 1: WUS, 2: ENA, 11: BT2014, 12: BT2015",
+                ): Or(0, 1, 2, 11, 12),
+            },
+            Literal("site", description="The near-surface"): {
+                Literal("fmax_hz", description="High-frequency cutoff"): And(
+                    NUMBER, _is_positive
+                ),
+            },
+            Literal("record", description="The shape of the record to produce"): {
+                Literal("dt", description="Sample interval (s)"): And(
+                    NUMBER, _is_positive
+                ),
+            },
+        }
+    )
 )
 
 

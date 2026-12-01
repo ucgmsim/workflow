@@ -1154,10 +1154,7 @@ def test_sw4_parameters(tmp_path: Path) -> None:
     assert realisations.SW4Parameters.read_from_realisation(realisation_path) == sw4
 
 
-@pytest.mark.parametrize(
-    "default_overrides", [{}, {"hf": {"source": {"stress_drop_bars": 35.0}}}]
-)
-def test_sources(tmp_path: Path, default_overrides: dict) -> None:
+def test_sources(tmp_path: Path) -> None:
     source_json = {
         "sources": {
             "source_geometries": {
@@ -1189,14 +1186,11 @@ def test_sources(tmp_path: Path, default_overrides: dict) -> None:
             }
         }
     }
-    if default_overrides:
-        source_json["sources"]["default_overrides"] = default_overrides
     realisation_ffp = tmp_path / "realisation_expected.json"
     with open(realisation_ffp, "w") as f:
         json.dump(source_json, f)
 
     sources = SourceConfig.read_from_realisation(realisation_ffp)
-    assert sources.default_overrides == default_overrides
     realisation_generated_ffp = tmp_path / "realisation_generated.json"
     sources.write_to_realisation(realisation_generated_ffp)
 
@@ -1207,57 +1201,91 @@ def test_sources(tmp_path: Path, default_overrides: dict) -> None:
         assert json.load(f_old) == json.load(f_new)
 
 
-def _slab_source(tmp_path: Path, overrides: dict) -> Path:
+SEGMENTED = [
+    realisations.RuptureGenerationConfig,
+    realisations.RuptureVelocity,
+    realisations.HFConfig,
+]
+VERSION = defaults.DefaultsVersion.v26_7_1Hz
+SLAB = defaults.source_overrides(VERSION, "slab", 50.0)
+
+
+@pytest.mark.parametrize("config", SEGMENTED)
+def test_sections_without_segments_read_and_write_unchanged(
+    tmp_path: Path, config: type[realisations.PerSourceConfiguration]
+) -> None:
+    """A section written before `segments` existed reads, and writes back, as it was."""
     realisation_ffp = tmp_path / "realisation.json"
-    point = realisations.sources.Point.from_lat_lon_depth(
-        np.array([-42.0, 173.0, 50000.0]),
-        length_m=1000.0,
-        width_m=1000.0,
-        strike=0.0,
-        dip=45.0,
-        dip_dir=90.0,
-    )
-    SourceConfig(
-        source_geometries={"slab": point}, default_overrides=overrides
-    ).write_to_realisation(realisation_ffp)
-    return realisation_ffp
+    default = config.read_from_defaults(VERSION)
+    realisation_ffp.write_text(json.dumps({config._config_key: default.to_dict()}))
+    section = json.loads(realisation_ffp.read_text())
+
+    read = config.read_from_realisation(realisation_ffp)
+    read.write_to_realisation(realisation_ffp)
+
+    assert "segments" not in section
+    assert read.segments == {}
+    assert json.loads(realisation_ffp.read_text()) == section
 
 
-def test_defaults_are_read_with_source_overrides(tmp_path: Path) -> None:
-    version = defaults.DefaultsVersion.v26_7_1Hz
-    realisation_ffp = _slab_source(
-        tmp_path, defaults.source_overrides(version, "slab", 50.0)
+@pytest.mark.parametrize("config", SEGMENTED)
+def test_segments_round_trip(
+    tmp_path: Path, config: type[realisations.PerSourceConfiguration]
+) -> None:
+    realisation_ffp = tmp_path / "realisation.json"
+    segmented = dataclasses.replace(
+        config.read_from_defaults(VERSION),
+        segments={"slab": SLAB[config._config_key]},
     )
+    segmented.write_to_realisation(realisation_ffp)
+    assert config.read_from_realisation(realisation_ffp) == segmented
 
-    hf = realisations.HFConfig.read_from_realisation_or_defaults(
-        realisation_ffp, version
-    )
-    rupture_velocity = realisations.RuptureVelocity.read_from_realisation_or_defaults(
-        realisation_ffp, version
-    )
-    bb = realisations.BroadbandParameters.read_from_realisation_or_defaults(
-        realisation_ffp, version
-    )
 
-    default_hf = realisations.HFConfig.read_from_defaults(version)
-    assert hf.source == {
-        **default_hf.source,
-        "stress_drop_bars": {"depth_km": [0.0, 150.0], "values": [50.0, 350.0]},
+def test_segment_tables_replace_the_keys_they_give() -> None:
+    """A segment's table replaces the keys it gives of the section's, and a depth
+    profile, one key, whole: the generator's own merge."""
+    rupture_generation = dataclasses.replace(
+        realisations.RuptureGenerationConfig.read_from_defaults(VERSION),
+        segments={"slab": {"rise": {"factor": {"type": "constant", "value": 2.0}}}},
+    )
+    resolved = rupture_generation.for_sources(["slab", "crustal"])
+    assert resolved["slab"].rise == rupture_generation.rise | {
+        "factor": {"type": "constant", "value": 2.0}
     }
-    assert hf.path == default_hf.path
-    assert rupture_velocity.rvfrac == 0.9
-    assert rupture_velocity.shallow_depth == 6.5
-    assert bb == realisations.BroadbandParameters.read_from_defaults(version)
-    # The overridden sections are written back as read.
-    assert realisations.HFConfig.read_from_realisation(realisation_ffp) == hf
+    assert resolved["crustal"] == dataclasses.replace(rupture_generation, segments={})
 
 
-def test_bad_source_override_fails_validation(tmp_path: Path) -> None:
-    realisation_ffp = _slab_source(tmp_path, {"rupture_velocity": {"rvfrac": -1.0}})
+def test_segments_of_no_source_are_refused() -> None:
+    hf = dataclasses.replace(
+        realisations.HFConfig.read_from_defaults(VERSION),
+        segments={"slab": SLAB["hf"]},
+    )
+    with pytest.raises(ValueError, match="slab"):
+        hf.for_sources(["crustal"])
+
+
+@pytest.mark.parametrize(
+    ("config", "segment"),
+    [
+        (realisations.RuptureVelocity, {"rvfrac": -1.0}),
+        (realisations.RuptureVelocity, {"rvfrac_fast": 1.0}),
+        (realisations.HFConfig, {"source": {"stress_drop_bars": -1.0}}),
+        # The generator checks the tables' contents, but not which tables there are.
+        (realisations.RuptureGenerationConfig, {"speed": {"velocity_fraction": 0.8}}),
+    ],
+)
+def test_bad_segments_fail_validation(
+    tmp_path: Path,
+    config: type[realisations.PerSourceConfiguration],
+    segment: dict,
+) -> None:
+    realisation_ffp = tmp_path / "realisation.json"
+    section = config.read_from_defaults(VERSION).to_dict() | {
+        "segments": {"slab": segment}
+    }
+    realisation_ffp.write_text(json.dumps({config._config_key: section}))
     with pytest.raises(schema.SchemaError):
-        realisations.RuptureVelocity.read_from_realisation_or_defaults(
-            realisation_ffp, defaults.DefaultsVersion.v26_7_1Hz
-        )
+        config.read_from_realisation(realisation_ffp)
 
 
 EMOD3D_VERSIONS = [

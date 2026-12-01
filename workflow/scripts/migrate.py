@@ -50,11 +50,11 @@ type KeyPath = tuple[str, ...]
 
 
 def _is_realisation_configuration(cls: object) -> TypeGuard[_ConfigType]:
-    """Returns True if the class is a subclass of realisation configuration."""
+    """Returns True if the class is a realisation configuration with a section."""
     return (
-        cls != realisations.RealisationConfiguration
-        and inspect.isclass(cls)
+        inspect.isclass(cls)
         and issubclass(cls, realisations.RealisationConfiguration)
+        and hasattr(cls, "_config_key")
     )
 
 
@@ -670,12 +670,7 @@ def _migrate(
     result.migrated = data
 
     old_version = metadata.get("defaults_version")
-    # The source's own defaults are the ones to migrate to, not the version's.
-    new_defaults = copy.deepcopy(_default_sections(defaults_version))
-    utils.merge_dictionaries(
-        new_defaults,
-        copy.deepcopy(data.get("sources", {}).get("default_overrides", {})),
-    )
+    new_defaults = _default_sections(defaults_version)
 
     if old_version != defaults_version:
         data["metadata"]["defaults_version"] = str(defaults_version)

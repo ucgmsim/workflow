@@ -5,13 +5,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pytest
 import schema
 from rich.console import RenderableType
 from typer.testing import CliRunner, Result
 
-from source_modelling import sources
 from workflow import defaults, realisations
 from workflow.defaults import DefaultsVersion
 from workflow.scripts import migrate
@@ -554,31 +552,25 @@ def test_check_passes_for_rupture_generation_with_new_keys(tmp_path: Path) -> No
     assert read(path) == data
 
 
-def test_source_overrides_are_not_reverted(tmp_path: Path) -> None:
-    """A subduction source's defaults are the ones its realisation migrates to."""
-    path = tmp_path / "realisation.json"
-    point = sources.Point.from_lat_lon_depth(
-        np.array([-42.0, 173.0, 50000.0]),
-        length_m=1000.0,
-        width_m=1000.0,
-        strike=0.0,
-        dip=45.0,
-        dip_dir=90.0,
-    )
-    realisations.SourceConfig(
-        source_geometries={"slab": point},
-        default_overrides=defaults.source_overrides(NEW, "slab", 50.0),
-    ).write_to_realisation(path)
-    realisations.RealisationMetadata(
-        name="event", version="1", tag="test", defaults_version=NEW
-    ).write_to_realisation(path)
-    for config in (realisations.HFConfig, realisations.RuptureVelocity):
-        config.read_from_realisation_or_defaults(path, NEW)
-    data = read(path)
+def test_check_passes_for_segment_tables(tmp_path: Path) -> None:
+    """A source's own tables are not a difference from the defaults, which have none."""
+    data: dict[str, Any] = {
+        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        **copy.deepcopy(migrate._default_sections(NEW)),
+    }
+    for config in realisations.source_sections(
+        NEW, {"slab": defaults.source_overrides(NEW, "slab", 50.0)}
+    ):
+        data[config._config_key] = json.loads(json.dumps(config.to_dict()))
+    assert {"rupture_generation", "rupture_velocity", "hf"} <= {
+        key for key, section in data.items() if "segments" in section
+    }
+    path = write(tmp_path / "realisation.json", data)
+    prompter = Answers(fill=True, update=True, trim=True)
 
-    result = run_migrate(Answers(update=True), path)
+    result = run_migrate(prompter, path)
 
     assert not result.errors
-    assert result.migrated["hf"] == data["hf"]
-    assert result.migrated["rupture_velocity"] == data["rupture_velocity"]
-    assert result.migrated["rupture_velocity"]["rvfrac"] == 0.9
+    assert prompter.asked == []
+    assert result.migrated == data
+    assert run_cli(path, "--check").exit_code == 0

@@ -1629,11 +1629,11 @@ bb:
   fmax: 101.0
   site_amp_version: "ba2018"
 # Source parameters for subduction earthquakes, from the group's subduction parameters
-# summary (2026-04-09). gcmt-to-realisation copies a source's `overrides` into its
-# `sources.default_overrides`, which every section read from the defaults is merged
-# with. Crustal sources take the values above. A value given as
-# `{centroid_depth_km, values}` is interpolated at the centroid depth and held at the
-# end values beyond it.
+# summary (2026-04-09). gcmt-to-realisation writes every section a source's `overrides`
+# change, from the defaults above, with the source's values as its table in the
+# section's `segments` (see `realisations.source_sections`). Crustal sources take the
+# values above. A value given as `{centroid_depth_km, values}` is interpolated at the
+# centroid depth and held at the end values beyond it.
 tectonic:
   interface:
     scaling_relation: contreras_interface2017  # Contreras (2022)

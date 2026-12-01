@@ -8,7 +8,6 @@ node) should be done outside this module. This is to avoid having this
 module become an "everything" module.
 """
 
-import contextlib
 import dataclasses
 import datetime
 import json
@@ -16,7 +15,7 @@ import random
 import struct
 import sys
 from abc import ABC
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
@@ -176,19 +175,13 @@ class RealisationConfiguration(ABC):
         return cls.from_dict(realisation_config[cls._config_key])
 
     @classmethod
-    def read_from_defaults(
-        cls,
-        defaults_version: DefaultsVersion,
-        overrides: dict[str, Any] | None = None,
-    ) -> Self:
+    def read_from_defaults(cls, defaults_version: DefaultsVersion) -> Self:
         """Read default values for this configuration.
 
         Parameters
         ----------
         defaults_version : DefaultsVersion
             The default parameter version to load with.
-        overrides : dict[str, Any], optional
-            Values merged over the defaults before they are validated.
 
         Returns
         -------
@@ -208,7 +201,6 @@ class RealisationConfiguration(ABC):
             raise RealisationParseError(
                 f"No {cls._config_key} in defaults configuration"
             )
-        utils.merge_dictionaries(default_config[cls._config_key], overrides or {})
         return cls.from_dict(default_config[cls._config_key])
 
     @classmethod
@@ -216,8 +208,6 @@ class RealisationConfiguration(ABC):
         cls, realisation_ffp: Path | str, defaults_version: DefaultsVersion
     ) -> Self:
         """Read configuration from realisation, or read from defaults and write to realisation.
-
-        Defaults are overridden by the realisation's `SourceConfig.default_overrides`.
 
         Parameters
         ----------
@@ -244,14 +234,7 @@ class RealisationConfiguration(ABC):
         try:
             return cls.read_from_realisation(realisation_ffp)
         except (RealisationParseError, FileNotFoundError):
-            overrides: dict[str, dict[str, Any]] = {}
-            with contextlib.suppress(RealisationParseError, FileNotFoundError):
-                overrides = SourceConfig.read_from_realisation(
-                    realisation_ffp
-                ).default_overrides
-            default_config = cls.read_from_defaults(
-                defaults_version, overrides.get(cls._config_key)
-            )
+            default_config = cls.read_from_defaults(defaults_version)
             default_config.write_to_realisation(realisation_ffp)
             return default_config
 
@@ -288,6 +271,119 @@ class RealisationConfiguration(ABC):
                 indent=4,
                 default=path_serialiser,
             )
+
+
+@dataclasses.dataclass
+class PerSourceConfiguration(RealisationConfiguration):
+    """A section whose values can differ between the realisation's sources.
+
+    The section's own values hold for every source, except where `segments` gives a
+    source a table of its own. The name and the merge are the rupture generator's
+    `[segments.<name>]`: each table a segment gives replaces the keys it gives of the
+    section's table of the same name, so a value that is itself a table, such as a depth
+    profile, is replaced whole.
+    """
+
+    segments: dict[str, dict[str, Any]] = dataclasses.field(
+        default_factory=dict, kw_only=True
+    )
+    """Each source's own values, by source name, over the section's."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the object to a dictionary representation.
+
+        `segments` is left out when empty, so realisations written before it existed
+        read and write unchanged.
+
+        Returns
+        -------
+        dict
+            Dictionary representation of the object.
+        """
+        config_dict = dataclasses.asdict(self)
+        # Last, after the section's own values that it overrides.
+        if segments := config_dict.pop("segments"):
+            config_dict["segments"] = segments
+        return config_dict
+
+    def for_sources(self, names: Iterable[str]) -> dict[str, Self]:
+        """Resolve the section's values for each source.
+
+        Parameters
+        ----------
+        names : Iterable[str]
+            The realisation's source names.
+
+        Returns
+        -------
+        dict[str, Self]
+            Each source's values, by name, without segments.
+
+        Raises
+        ------
+        ValueError
+            If a segment names no source in `names`.
+        """
+        names = list(names)
+        unknown = sorted(set(self.segments) - set(names))
+        if unknown:
+            raise ValueError(f"{self._config_key}.segments: {unknown} are not sources")
+        section = self.to_dict()
+        section.pop("segments", None)
+        return {
+            name: self.from_dict(
+                section
+                | {
+                    key: section[key] | table if isinstance(table, dict) else table
+                    for key, table in self.segments.get(name, {}).items()
+                }
+            )
+            for name in names
+        }
+
+
+def agreed[C: RealisationConfiguration](configs: dict[str, C]) -> C:
+    """The one configuration every source resolves to, for a stage that takes it once.
+
+    Parameters
+    ----------
+    configs : dict[str, RealisationConfiguration]
+        Each source's configuration, by name, as `PerSourceConfiguration.for_sources`
+        resolves them.
+
+    Returns
+    -------
+    RealisationConfiguration
+        The configuration every source shares.
+
+    Raises
+    ------
+    ValueError
+        If the sources' configurations differ, naming them and the values they differ
+        in.
+    """
+    first = next(iter(configs.values()))
+    tables = {name: config.to_dict() for name, config in configs.items()}
+    reference = first.to_dict()
+    differing = sorted(
+        {
+            key
+            for table in tables.values()
+            for key, value in table.items()
+            if value != reference[key]
+        }
+    )
+    if differing:
+        values = "; ".join(
+            f"{name}: { {key: table[key] for key in differing} }"
+            for name, table in tables.items()
+        )
+        raise ValueError(
+            f"The sources' {first._config_key} differ in {differing}, which this stage "
+            f"takes once for the whole event. {values}"
+        )
+    return first
 
 
 @dataclasses.dataclass
@@ -393,22 +489,10 @@ class SourceConfig(RealisationConfiguration):
 
     source_geometries: dict[str, IsSource]
     """Dictionary mapping source names to their definitions."""
-    default_overrides: dict[str, dict[str, Any]] = dataclasses.field(
-        default_factory=dict
-    )
-    """Default values the source sets for other sections, keyed by section.
-
-    Merged over the defaults wherever a section falls back to them, so that, e.g., a
-    subduction source's stress drop reaches `generate-stoch` without it knowing the
-    tectonic type. See `defaults.source_overrides`.
-    """
 
     def to_dict(self) -> dict[str, Any]:
         """
         Convert the object to a dictionary representation.
-
-        `default_overrides` is left out when empty, so realisations written before it
-        existed read and write unchanged.
 
         Returns
         -------
@@ -437,10 +521,7 @@ class SourceConfig(RealisationConfiguration):
                     "type": "fault",
                     "corners": to_name_coordinate_dictionary(geometry.corners),
                 }
-        source_dict: dict[str, Any] = {"source_geometries": config_dict}
-        if self.default_overrides:
-            source_dict["default_overrides"] = self.default_overrides
-        return source_dict
+        return {"source_geometries": config_dict}
 
 
 @dataclasses.dataclass
@@ -719,7 +800,7 @@ class SRFConfig(RealisationConfiguration):
 
 
 @dataclasses.dataclass
-class RuptureGenerationConfig(RealisationConfiguration):
+class RuptureGenerationConfig(PerSourceConfiguration):
     """Kinematic rupture generation with the `rupture_generator` package.
 
     The successor to :class:`SRFConfig`, which drives genslip and stays alongside it
@@ -741,6 +822,10 @@ class RuptureGenerationConfig(RealisationConfiguration):
     shares. All of them are injected by `generate-rupture`. `[propagation]` is
     split: `propagation` is its `type`, `jump` its `model`, and under `predetermined`
     its `parents` are the realisation's causality tree.
+
+    `segments` is the generator's `[segments.<name>]`, a source's own `slip`, `rise`,
+    `rake` and `perturbation` tables, passed through as the rest is. A source's `speed`
+    comes from its :class:`RuptureVelocity` instead.
     """
 
     _config_key: ClassVar[str] = "rupture_generation"
@@ -785,14 +870,14 @@ class RuptureGenerationConfig(RealisationConfiguration):
 
         `propagation` is left out when it is `"predetermined"`, the value a section
         without it reads as, so `migrate` has no key to add to realisations written
-        before it existed.
+        before it existed. So are empty `segments`.
 
         Returns
         -------
         dict
             Dictionary representation of the object.
         """
-        config_dict = dataclasses.asdict(self)
+        config_dict = super().to_dict()
         if self.propagation == "predetermined":
             del config_dict["propagation"]
         return config_dict
@@ -1308,8 +1393,12 @@ class RealisationMetadata(RealisationConfiguration):
 
 
 @dataclasses.dataclass
-class RuptureVelocity(RealisationConfiguration):
-    """Rupture velocities for source and high-frequency simulation."""
+class RuptureVelocity(PerSourceConfiguration):
+    """Rupture velocities for source and high-frequency simulation.
+
+    `generate-rupture` draws each source at its own (see `segments`). `hf-sim` takes one
+    rupture velocity for the whole event, and refuses sources whose values differ.
+    """
 
     _config_key: ClassVar[str] = "rupture_velocity"
     _schema: ClassVar[Schema] = schemas.RUPTURE_VELOCITY_SCHEMA
@@ -1333,7 +1422,7 @@ class RuptureVelocity(RealisationConfiguration):
 
 
 @dataclasses.dataclass
-class HFConfig(RealisationConfiguration):
+class HFConfig(PerSourceConfiguration):
     """High frequency simulation configuration.
 
     **Mirrors `hf_simulation.HfConfig` group for group and field for field**, so this
@@ -1352,6 +1441,10 @@ class HFConfig(RealisationConfiguration):
     every subfault the value at its own depth. The per-station
     `kappa_s` and `q_frequency_exponent` are site parameters, read from the site table
     (see `workflow.sites`).
+
+    `segments` gives a source its own values, as `rupture_generation`'s does.
+    `generate-stoch` gives each source's subfaults its own stress parameter; `hf-sim`
+    takes the rest once for the whole event, and refuses sources whose values differ.
     """
 
     _config_key: ClassVar[str] = "hf"
@@ -1775,6 +1868,49 @@ class LogTrail(RealisationConfiguration):
         for entry in config_dict["log"]:
             entry["timestamp"] = entry["timestamp"].isoformat()
         return config_dict
+
+
+def source_sections(
+    defaults_version: DefaultsVersion,
+    overrides: dict[str, dict[str, dict[str, Any]]],
+) -> list[RealisationConfiguration]:
+    """Read the sections that sources' overridden defaults change.
+
+    A section whose values can differ between sources (a `PerSourceConfiguration`) takes
+    each source's overrides as that source's segment table. Any other section holds for
+    the whole event, and takes the overrides into its own values.
+
+    Parameters
+    ----------
+    defaults_version : DefaultsVersion
+        The default parameter version to read the sections from.
+    overrides : dict[str, dict[str, dict[str, Any]]]
+        Each source's overrides, by source name, keyed by section as
+        `defaults.source_overrides` returns them.
+
+    Returns
+    -------
+    list[RealisationConfiguration]
+        The defaults of each section the overrides change, with the overrides in place.
+    """
+    configs = {
+        cls._config_key: cls
+        for cls in globals().values()
+        if isinstance(cls, type)
+        and issubclass(cls, RealisationConfiguration)
+        and hasattr(cls, "_config_key")
+    }
+    sections: dict[str, dict[str, Any]] = {}
+    for name, tables in overrides.items():
+        for key, table in tables.items():
+            section = sections.setdefault(
+                key, configs[key].read_from_defaults(defaults_version).to_dict()
+            )
+            if issubclass(configs[key], PerSourceConfiguration):
+                section.setdefault("segments", {})[name] = table
+            else:
+                utils.merge_dictionaries(section, table)
+    return [configs[key].from_dict(section) for key, section in sections.items()]
 
 
 def append_log_entry(realisation_ffp: Path | str) -> None:

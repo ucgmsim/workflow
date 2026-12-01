@@ -167,7 +167,7 @@ def gcmt_to_realisation(
         Defaults to `MOST_LIKELY`.
     tectonic_type : focal_mechanism.TectonicType | None
         The tectonic type used to select the empirical ground motion models,
-        the scaling relation and the source's default overrides.
+        the scaling relation and the source's own defaults.
         If not provided, it is classified from the solution with the NZ NSHM
         2022 rule (see `source_modelling.focal_mechanism`).
     solution_origin : Path | None
@@ -311,11 +311,15 @@ def gcmt_to_realisation(
     else:
         hypocentre = np.array([1 / 2, 1 / 2])
 
-    source_config = SourceConfig(
-        source_geometries={gcmt_event_id: source_geometry},
-        default_overrides=defaults.source_overrides(
-            defaults_version, tectonic_type.value, centroid_depth
-        ),
+    source_config = SourceConfig(source_geometries={gcmt_event_id: source_geometry})
+    # A subduction source's own defaults, in the sections they change.
+    source_sections = realisations.source_sections(
+        defaults_version,
+        {
+            gcmt_event_id: defaults.source_overrides(
+                defaults_version, tectonic_type.value, centroid_depth
+            )
+        },
     )
     magnitudes = Magnitudes(magnitudes={gcmt_event_id: magnitude})
     rakes = Rakes(rakes={gcmt_event_id: float(selected_nodal_plane.rake)})
@@ -337,6 +341,7 @@ def gcmt_to_realisation(
         magnitudes,
         rakes,
         empirical_parameters,
+        *source_sections,
     ]:
         config.write_to_realisation(realisation_ffp)
 
