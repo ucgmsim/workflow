@@ -283,8 +283,8 @@ class DatasetStats:
         """
         return dataclasses.replace(
             self,
-            lo=min(self.lo, other.lo),
-            hi=max(self.hi, other.hi),
+            lo=min(self.lo, other.lo) + 0.0,  # -0.0 + 0.0 is 0.0
+            hi=max(self.hi, other.hi) + 0.0,
             n_nan=self.n_nan + other.n_nan,
             n_inf=self.n_inf + other.n_inf,
             n_zero=self.n_zero + other.n_zero,
@@ -327,8 +327,8 @@ class RatioStats:
         return dataclasses.replace(
             self,
             n_solid=self.n_solid + other.n_solid,
-            lo=min(self.lo, other.lo),
-            hi=max(self.hi, other.hi),
+            lo=min(self.lo, other.lo) + 0.0,  # -0.0 + 0.0 is 0.0
+            hi=max(self.hi, other.hi) + 0.0,
             n_below_one=self.n_below_one + other.n_below_one,
             n_below_sqrt2=self.n_below_sqrt2 + other.n_below_sqrt2,
         )
@@ -1007,8 +1007,8 @@ def _scan_grid(
             finite = np.isfinite(chunk)
             n_nan = int(np.count_nonzero(np.isnan(chunk)))
             summary = DatasetStats(
-                lo=float(np.min(chunk, where=finite, initial=np.inf)),
-                hi=float(np.max(chunk, where=finite, initial=-np.inf)),
+                lo=float(np.min(chunk, where=finite, initial=np.inf)) + 0.0,
+                hi=float(np.max(chunk, where=finite, initial=-np.inf)) + 0.0,
                 n_nan=n_nan,
                 n_inf=chunk.size - int(np.count_nonzero(finite)) - n_nan,
                 n_zero=int(np.count_nonzero(chunk == 0.0)),
@@ -1029,8 +1029,8 @@ def _scan_grid(
         ratio = ratio.merge(
             RatioStats(
                 n_solid=int(ratios.size),
-                lo=float(np.min(ratios, where=finite, initial=np.inf)),
-                hi=float(np.max(ratios, where=finite, initial=-np.inf)),
+                lo=float(np.min(ratios, where=finite, initial=np.inf)) + 0.0,
+                hi=float(np.max(ratios, where=finite, initial=-np.inf)) + 0.0,
                 n_below_one=int(np.count_nonzero(ratios < 1.0)),
                 n_below_sqrt2=int(np.count_nonzero(ratios < SQRT2)),
             )
