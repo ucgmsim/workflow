@@ -1636,7 +1636,6 @@ bb:
 # centroid depth and held at the end values beyond it.
 tectonic:
   interface:
-    scaling_relation: contreras_interface2017  # Contreras (2022)
     overrides:
       rupture_velocity:
         rvfrac: 0.75
@@ -1655,7 +1654,6 @@ tectonic:
             depth_km: [0.0, 60.0]
             values: [10.0, 85.0]
   slab:
-    scaling_relation: contreras_slab2020  # Contreras (2022)
     overrides:
       rupture_velocity:
         rvfrac: 0.9

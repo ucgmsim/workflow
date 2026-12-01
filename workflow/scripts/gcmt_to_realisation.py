@@ -62,6 +62,13 @@ TECT_TYPES = {
     focal_mechanism.TectonicType.SLAB: TectType.SUBDUCTION_SLAB,
 }
 """The ground motion model tectonic type for each tectonic type."""
+SCALING_RELATIONS = {
+    focal_mechanism.TectonicType.CRUSTAL: magnitude_scaling.ScalingRelation.LEONARD2014,
+    # Contreras (2022), from the group's subduction parameters summary (2026-04-09).
+    focal_mechanism.TectonicType.INTERFACE: magnitude_scaling.ScalingRelation.CONTRERAS_INTERFACE2017,
+    focal_mechanism.TectonicType.SLAB: magnitude_scaling.ScalingRelation.CONTRERAS_SLAB2020,
+}
+"""The default magnitude scaling relation for each tectonic type."""
 app = typer.Typer()
 
 
@@ -159,8 +166,7 @@ def gcmt_to_realisation(
         The longitude coordinate of the hypocentre. Conflicts with shypo and dhypo.
     scaling_relation : magnitude_scaling.ScalingRelation, optional
         The magnitude scaling relation from source modelling to use.
-        Defaults to the tectonic type's in the defaults' ``tectonic`` table,
-        or Leonard2014 if it has none.
+        Defaults to the tectonic type's in `SCALING_RELATIONS`.
     nodal_plane : NodalPlaneChoice
         The nodal plane to use. Most likely will use the community fault model to
         choose a nodal plane that agrees with the tectonic fabric.
@@ -239,11 +245,7 @@ def gcmt_to_realisation(
     empirical_parameters = EmpiricalParameters.read_from_defaults(defaults_version)
     empirical_parameters.tect_type = TECT_TYPES[tectonic_type]
     if scaling_relation is None:
-        scaling_relation = magnitude_scaling.ScalingRelation(
-            defaults.load_defaults(defaults_version)["tectonic"]
-            .get(tectonic_type.value, {})
-            .get("scaling_relation", magnitude_scaling.ScalingRelation.LEONARD2014)
-        )
+        scaling_relation = SCALING_RELATIONS[tectonic_type]
 
     # Calculate dip direction from strike (strike + 90 degrees for right-hand rule)
     dip_direction = (selected_nodal_plane.strike + 90) % 360
