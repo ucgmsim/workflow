@@ -87,52 +87,40 @@ SLAB = defaults.source_overrides(VERSION, "slab", 50.0)
 
 
 def test_build_config_takes_the_values_every_source_shares() -> None:
-    """A slab source's own rupture velocity reaches the simulation, and its stress
-    parameter, which `generate-stoch` applies per subfault, may differ from another's."""
-    slab = {
-        "slab": SLAB["rupture_velocity"],
-        "other_slab": SLAB["rupture_velocity"],
-    }
+    """Sources may differ in rupture velocity, which each segment takes for itself, and
+    in the stress parameter, which `generate-stoch` applies per subfault. The event's
+    rupture velocity is the section's own."""
     rupture_velocity = dataclasses.replace(
-        RuptureVelocity.read_from_defaults(VERSION), segments=slab
+        RuptureVelocity.read_from_defaults(VERSION),
+        segments={"slab": SLAB["rupture_velocity"]},
     )
     hf_config = dataclasses.replace(
         HFConfig.read_from_defaults(VERSION),
         segments={
             "slab": SLAB["hf"],
-            "other_slab": {"source": {"stress_drop_bars": 1.0}},
+            "crustal": {"source": {"stress_drop_bars": 1.0}},
         },
     )
     config = hf_sim._build_config(
         hf_config,
         rupture_velocity,
         SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
-        ["slab", "other_slab"],
+        ["slab", "crustal"],
     )
-    assert config.source.rupture_velocity.fraction == 0.9
-    assert config.source.rupture_velocity.shallow == 1.0
+    assert config.source.rupture_velocity.fraction == rupture_velocity.rvfrac
+    assert config.source.rupture_velocity.shallow == rupture_velocity.rvfrac_shal
 
 
-@pytest.mark.parametrize("section", ["rupture_velocity", "hf"])
-def test_build_config_refuses_sources_that_differ(section: str) -> None:
-    """The simulation takes one rupture velocity, and one `hf` less the stress
-    parameter, for the whole event."""
-    segments = {
-        "rupture_velocity": {"slab": SLAB["rupture_velocity"]},
-        "hf": {"slab": {"source": {"corner_frequency_constant": 3.0}}},
-    }
-    rupture_velocity = dataclasses.replace(
-        RuptureVelocity.read_from_defaults(VERSION),
-        segments=segments["rupture_velocity"] if section == "rupture_velocity" else {},
-    )
+def test_build_config_refuses_sources_that_differ() -> None:
+    """The simulation takes one `hf`, less the stress parameter, for the whole event."""
     hf_config = dataclasses.replace(
         HFConfig.read_from_defaults(VERSION),
-        segments=segments["hf"] if section == "hf" else {},
+        segments={"slab": {"source": {"corner_frequency_constant": 3.0}}},
     )
-    with pytest.raises(ValueError, match=rf"sources' {section} differ") as error:
+    with pytest.raises(ValueError, match=r"sources' hf differ") as error:
         hf_sim._build_config(
             hf_config,
-            rupture_velocity,
+            RuptureVelocity.read_from_defaults(VERSION),
             SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
             ["slab", "crustal"],
         )
@@ -140,24 +128,24 @@ def test_build_config_refuses_sources_that_differ(section: str) -> None:
 
 
 def test_build_config_refuses_segments_of_no_source() -> None:
-    rupture_velocity = dataclasses.replace(
-        RuptureVelocity.read_from_defaults(VERSION),
-        segments={"elsewhere": SLAB["rupture_velocity"]},
+    hf_config = dataclasses.replace(
+        HFConfig.read_from_defaults(VERSION), segments={"elsewhere": SLAB["hf"]}
     )
     with pytest.raises(ValueError, match="elsewhere"):
         hf_sim._build_config(
-            HFConfig.read_from_defaults(VERSION),
-            rupture_velocity,
+            hf_config,
+            RuptureVelocity.read_from_defaults(VERSION),
             SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
             ["slab"],
         )
 
 
-def test_build_slip_model_reads_every_grid_from_the_stoch_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each plane of the slip model, stress parameter included, comes from the file."""
-    rng = np.random.default_rng(3)
+def _write_stoch(
+    stoch_ffp: Path, sources: list[str | None], seed: int = 3
+) -> dict[str, xr.Dataset]:
+    """Write a stoch file of small random planes, each with the given `source` (none if
+    None), and return its planes."""
+    rng = np.random.default_rng(seed)
     shapes = [(2, 3), (1, 4)]
     planes = {
         f"plane_{i}": xr.Dataset(
@@ -174,21 +162,43 @@ def test_build_slip_model_reads_every_grid_from_the_stoch_file(
                 "dtop": 1.5,
                 "shypo": 0.25,
                 "dhypo": 1.0,
-            },
+            }
+            | ({"source": source} if source is not None else {}),
         )
-        for i, shape in enumerate(shapes)
+        for i, (shape, source) in enumerate(zip(shapes, sources, strict=True))
     }
-    stoch_ffp = tmp_path / "stoch.h5"
     xr.DataTree.from_dict(
         {"/": xr.Dataset(attrs={"dx": 1.25, "dy": 1.5}), **planes}
     ).to_netcdf(stoch_ffp, engine="h5netcdf")
-    # FaultSegment and SlipModel are opaque, so record what they are given.
+    return planes
+
+
+@pytest.fixture
+def recorded_segments(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FaultSegment, SlipModel and the taper are opaque, so record what they are given."""
     monkeypatch.setattr(hf_sim, "FaultSegment", dict)
     monkeypatch.setattr(hf_sim, "SlipModel", list)
+    monkeypatch.setattr(hf_sim, "RuptureVelocityTaper", dict)
 
-    segments = cast(list[dict[str, Any]], hf_sim._build_slip_model(stoch_ffp))
 
-    assert len(segments) == len(shapes)
+RUPTURE_VELOCITIES = dataclasses.replace(
+    RuptureVelocity.read_from_defaults(VERSION),
+    segments={"slab": SLAB["rupture_velocity"]},
+).for_sources(["crustal", "slab"])
+
+
+@pytest.mark.usefixtures("recorded_segments")
+def test_build_slip_model_reads_every_grid_from_the_stoch_file(tmp_path: Path) -> None:
+    """Each plane of the slip model, stress parameter included, comes from the file."""
+    stoch_ffp = tmp_path / "stoch.h5"
+    planes = _write_stoch(stoch_ffp, ["crustal", "crustal"])
+
+    segments = cast(
+        list[dict[str, Any]],
+        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.1),
+    )
+
+    assert len(segments) == len(planes)
     for segment, plane in zip(segments, planes.values()):
         assert segment["longitude_deg"] == plane.attrs["longitude"]
         assert segment["strike_deg"] == plane.attrs["strike"]
@@ -203,6 +213,53 @@ def test_build_slip_model_reads_every_grid_from_the_stoch_file(
         ]:
             assert segment[keyword].dtype == np.float32
             np.testing.assert_array_equal(segment[keyword], plane[name].values)
+
+
+@pytest.mark.usefixtures("recorded_segments")
+def test_build_slip_model_gives_each_segment_its_sources_rupture_velocity(
+    tmp_path: Path,
+) -> None:
+    stoch_ffp = tmp_path / "stoch.h5"
+    _write_stoch(stoch_ffp, ["crustal", "slab"])
+
+    segments = cast(
+        list[dict[str, Any]],
+        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.2),
+    )
+
+    for segment, source in zip(segments, ["crustal", "slab"]):
+        rupture_velocity = RUPTURE_VELOCITIES[source]
+        assert segment["rupture_velocity"] == {
+            "fraction": rupture_velocity.rvfrac,
+            "shallow": rupture_velocity.rvfrac_shal,
+            "deep": rupture_velocity.rvfrac_deep,
+            "sigma": 0.2,
+        }
+    assert segments[0]["rupture_velocity"] != segments[1]["rupture_velocity"]
+
+
+@pytest.mark.usefixtures("recorded_segments")
+@pytest.mark.parametrize("source", [None, "crustal, slab"])
+def test_build_slip_model_takes_what_sources_share_for_a_plane_of_no_one_source(
+    tmp_path: Path, source: str | None
+) -> None:
+    """A plane `generate-stoch` could not attribute to one source could be any of them."""
+    stoch_ffp = tmp_path / "stoch.h5"
+    _write_stoch(stoch_ffp, ["crustal", source])
+
+    with pytest.raises(ValueError, match=r"sources' rupture_velocity differ"):
+        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.1)
+
+    agreeing = {
+        "crustal": RUPTURE_VELOCITIES["slab"],
+        "slab": RUPTURE_VELOCITIES["slab"],
+    }
+    segments = cast(
+        list[dict[str, Any]], hf_sim._build_slip_model(stoch_ffp, agreeing, 0.1)
+    )
+    assert (
+        segments[1]["rupture_velocity"]["fraction"] == RUPTURE_VELOCITIES["slab"].rvfrac
+    )
 
 
 def test_simulate_chunk_passes_each_station_its_own_kappa_and_q() -> None:

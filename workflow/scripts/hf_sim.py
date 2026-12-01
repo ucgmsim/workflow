@@ -89,18 +89,16 @@ def _build_config(
     """Translate the realisation's configuration into the simulation's.
 
     The realisation carries `stress_drop_bars` as a constant or a depth profile, but the
-    simulation takes it per subfault. It is left out here: the stress parameter comes from the slip
-    model `generate-stoch` writes. The simulation takes everything else once for the
-    whole event, so every source must resolve to the same values of it.
+    simulation takes it per subfault. It is left out here: the stress parameter comes from
+    the slip model `generate-stoch` writes, as does each segment's rupture velocity (see
+    `_build_slip_model`). The simulation takes the rest of `hf` once for the whole event,
+    so every source must resolve to the same values of it.
 
     Raises
     ------
     ValueError
-        If the sources' rupture velocities, or `hf` sections less the stress parameter,
-        differ.
+        If the sources' `hf` sections, less the stress parameter, differ.
     """
-    sources = list(sources)
-    rupture_velocity = realisations.agreed(rupture_velocity.for_sources(sources))
     hf_config = realisations.agreed(
         {
             name: dataclasses.replace(
@@ -110,11 +108,10 @@ def _build_config(
         }
     )
     source: dict[str, Any] = hf_config.source | {
-        "rupture_velocity": RuptureVelocityTaper(
-            fraction=rupture_velocity.rvfrac,
-            shallow=rupture_velocity.rvfrac_shal,
-            deep=rupture_velocity.rvfrac_deep,
-            **hf_config.source["rupture_velocity"],
+        # Every segment replaces the event's taper with its own source's, but the
+        # simulation still takes one: the section's own values, without its segments.
+        "rupture_velocity": _taper(
+            rupture_velocity, **hf_config.source["rupture_velocity"]
         )
     }
     path: dict[str, Any] = hf_config.path | {
@@ -128,6 +125,16 @@ def _build_config(
         record=RecordParameters(
             duration_s=domain_parameters.duration, **hf_config.record
         ),
+    )
+
+
+def _taper(rupture_velocity: RuptureVelocity, sigma: float) -> RuptureVelocityTaper:
+    """The simulation's rupture-velocity taper for the realisation's multipliers."""
+    return RuptureVelocityTaper(
+        fraction=rupture_velocity.rvfrac,
+        shallow=rupture_velocity.rvfrac_shal,
+        deep=rupture_velocity.rvfrac_deep,
+        sigma=sigma,
     )
 
 
@@ -160,9 +167,42 @@ def read_stoch(stoch_ffp: Path) -> tuple[float, float, list[xr.Dataset]]:
         return float(tree.attrs["dx"]), float(tree.attrs["dy"]), planes
 
 
-def _build_slip_model(stoch_ffp: Path) -> SlipModel:
-    """Read a stoch slip model written by `generate-stoch` into a simulation slip model."""
+def _build_slip_model(
+    stoch_ffp: Path, rupture_velocities: dict[str, RuptureVelocity], sigma: float
+) -> SlipModel:
+    """Read a stoch slip model written by `generate-stoch` into a simulation slip model.
+
+    Each segment takes the rupture velocity of the plane's `source`. A plane that names no
+    one source could be any of them: an older stoch file has no `source`, and one from an
+    SRF that does not say names every source, comma-joined. It takes the value every
+    source shares.
+
+    Parameters
+    ----------
+    stoch_ffp : Path
+        Path to the slip model.
+    rupture_velocities : dict[str, RuptureVelocity]
+        Each source's rupture velocity, by name.
+    sigma : float
+        The scatter on every segment's rupture velocity, from the `hf` section.
+
+    Returns
+    -------
+    SlipModel
+        The slip model, one segment per plane.
+
+    Raises
+    ------
+    ValueError
+        If a plane names no one source and the sources' rupture velocities differ.
+    """
     dx, dy, planes = read_stoch(stoch_ffp)
+
+    def taper(plane: xr.Dataset) -> RuptureVelocityTaper:
+        source = plane.attrs.get("source")
+        if source in rupture_velocities:
+            return _taper(rupture_velocities[source], sigma)
+        return _taper(realisations.agreed(rupture_velocities), sigma)
 
     def grid(plane: xr.Dataset, name: str) -> np.ndarray:
         # (down-dip, along-strike), which is how the simulation takes them.
@@ -185,6 +225,7 @@ def _build_slip_model(stoch_ffp: Path) -> SlipModel:
                 rise_time_s=grid(plane, "rise_time"),
                 rupture_time_s=grid(plane, "rupture_time"),
                 stress_drop_bars=grid(plane, "stress_drop"),
+                rupture_velocity=taper(plane),
             )
             for plane in planes
         ]
@@ -276,14 +317,16 @@ def run_hf(
     )
     stations = stations.sort_values("seed")
 
-    config = _build_config(
-        hf_config,
-        rupture_velocity,
-        domain_parameters,
-        SourceConfig.read_from_realisation(realisation_ffp).source_geometries,
+    sources = list(
+        SourceConfig.read_from_realisation(realisation_ffp).source_geometries
     )
+    config = _build_config(hf_config, rupture_velocity, domain_parameters, sources)
     simulator = Simulator(
-        _build_slip_model(stoch_ffp),
+        _build_slip_model(
+            stoch_ffp,
+            rupture_velocity.for_sources(sources),
+            config.source.rupture_velocity.sigma,
+        ),
         _build_velocity_model(velocity_model_1d),
         config,
     )

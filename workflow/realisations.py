@@ -1396,8 +1396,8 @@ class RealisationMetadata(RealisationConfiguration):
 class RuptureVelocity(PerSourceConfiguration):
     """Rupture velocities for source and high-frequency simulation.
 
-    `generate-rupture` draws each source at its own (see `segments`). `hf-sim` takes one
-    rupture velocity for the whole event, and refuses sources whose values differ.
+    `generate-rupture` draws each source at its own (see `segments`), and `hf-sim` gives
+    each source's segments its own.
     """
 
     _config_key: ClassVar[str] = "rupture_velocity"
@@ -1444,7 +1444,8 @@ class HFConfig(PerSourceConfiguration):
 
     `segments` gives a source its own values, as `rupture_generation`'s does.
     `generate-stoch` gives each source's subfaults its own stress parameter; `hf-sim`
-    takes the rest once for the whole event, and refuses sources whose values differ.
+    takes the rest, the rupture-velocity scatter included, once for the whole event, and
+    refuses sources whose values differ.
     """
 
     _config_key: ClassVar[str] = "hf"
