@@ -28,6 +28,7 @@ from schema import Schema
 
 from gm_models.constants import TectType
 from IM import im_calculation
+from site_calculation.backarc import BackarcModel
 from source_modelling import moment, sources
 from source_modelling.magnitude_scaling import BoldM
 from source_modelling.rupture_propagation import JumpPair
@@ -1650,6 +1651,27 @@ class BroadbandParameters(RealisationConfiguration):
     """fmax for site amplification."""
     site_amp_version: schemas.SiteAmpModel
     """The site amplification model."""
+    backarc_model: BackarcModel | None = None
+    """The back-arc attenuation applied to the HF at stations in the back-arc, before
+    site amplification. None applies none. Set by a subduction source's defaults."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the object to a dictionary representation.
+
+        `backarc_model` is left out when it is None, the value a section without it
+        reads as, so `migrate` has no key to add to realisations written before it
+        existed.
+
+        Returns
+        -------
+        dict
+            Dictionary representation of the object.
+        """
+        config_dict = dataclasses.asdict(self)
+        if self.backarc_model is None:
+            del config_dict["backarc_model"]
+        return config_dict
 
 
 @dataclasses.dataclass

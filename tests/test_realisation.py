@@ -14,6 +14,7 @@ import pytest
 import schema
 
 from IM import im_calculation
+from site_calculation.backarc import BackarcModel
 from source_modelling import magnitude_scaling, rupture_propagation
 from workflow import bounding_box, defaults, realisations, schemas
 from workflow.realisations import SourceConfig, SW4Command
@@ -643,7 +644,10 @@ def test_emod3d(tmp_path: Path) -> None:
     )
 
 
-def test_broadband_parameters(tmp_path: Path) -> None:
+@pytest.mark.parametrize("backarc_model", [None, BackarcModel.A16_SLAB])
+def test_broadband_parameters(
+    tmp_path: Path, backarc_model: BackarcModel | None
+) -> None:
     test_realisation = tmp_path / "realisation.json"
     broadband_parameters = realisations.BroadbandParameters(
         flo=0.5,
@@ -652,19 +656,22 @@ def test_broadband_parameters(tmp_path: Path) -> None:
         fhightop=100.0,
         fmax=101.0,
         site_amp_version=schemas.SiteAmpModel.BA2018,
+        backarc_model=backarc_model,
     )
     broadband_parameters.write_to_realisation(test_realisation)
+    expected = {
+        "flo": 0.5,
+        "fmidbot": 0.5,
+        "fmin": 0.2,
+        "fhightop": 100.0,
+        "fmax": 101.0,
+        "site_amp_version": "ba2018",
+    }
+    # Realisations written before the back-arc model existed read and write unchanged.
+    if backarc_model:
+        expected["backarc_model"] = "a16_slab"
     with open(test_realisation, "r") as realisation_handle:
-        assert json.load(realisation_handle) == {
-            "bb": {
-                "flo": 0.5,
-                "fmidbot": 0.5,
-                "fmin": 0.2,
-                "fhightop": 100.0,
-                "fmax": 101.0,
-                "site_amp_version": "ba2018",
-            }
-        }
+        assert json.load(realisation_handle) == {"bb": expected}
     assert (
         realisations.BroadbandParameters.read_from_realisation(test_realisation)
         == broadband_parameters
@@ -1286,6 +1293,33 @@ def test_bad_segments_fail_validation(
     realisation_ffp.write_text(json.dumps({config._config_key: section}))
     with pytest.raises(schema.SchemaError):
         config.read_from_realisation(realisation_ffp)
+
+
+@pytest.mark.parametrize(
+    ("tectonic_type", "backarc_model"),
+    [
+        ("interface", BackarcModel.A16_INTERFACE),
+        ("slab", BackarcModel.A16_SLAB),
+        ("crustal", None),
+    ],
+)
+def test_subduction_sources_set_the_backarc_model(
+    tmp_path: Path, tectonic_type: str, backarc_model: BackarcModel | None
+) -> None:
+    """`bb` holds for the whole event, so a source's back-arc model is its own value."""
+    sections = {
+        config._config_key: config
+        for config in realisations.source_sections(
+            VERSION, {"event": defaults.source_overrides(VERSION, tectonic_type, 50.0)}
+        )
+    }
+    default = realisations.BroadbandParameters.read_from_defaults(VERSION)
+    bb = sections.get("bb", default)
+    assert bb == dataclasses.replace(default, backarc_model=backarc_model)
+
+    realisation_ffp = tmp_path / "realisation.json"
+    bb.write_to_realisation(realisation_ffp)
+    assert realisations.BroadbandParameters.read_from_realisation(realisation_ffp) == bb
 
 
 EMOD3D_VERSIONS = [
