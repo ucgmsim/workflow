@@ -6,6 +6,7 @@ from enum import StrEnum
 from importlib import resources
 from typing import Any
 
+import numpy as np
 import yaml
 
 from workflow import utils
@@ -105,3 +106,40 @@ def load_defaults(version: DefaultsVersion) -> dict[str, dict[str, Any]]:
         defaults = yaml.load(emod3d_defaults_file_handle, UniqueKeyLoader)
     utils.merge_dictionaries(root_defaults, defaults)
     return root_defaults
+
+
+def source_overrides(
+    version: DefaultsVersion, tectonic_type: str, centroid_depth_km: float
+) -> dict[str, Any]:
+    """Find the default values a source of a tectonic type overrides.
+
+    Parameters
+    ----------
+    version : DefaultsVersion
+        Version of the default parameters to load.
+    tectonic_type : str
+        The source's tectonic type, a key of the defaults' ``tectonic`` table
+        (e.g. ``"interface"``).
+    centroid_depth_km : float
+        The source's centroid depth (km), at which depth-dependent values are
+        interpolated.
+
+    Returns
+    -------
+    dict
+        The overridden values, keyed by section like the defaults themselves.
+        Empty if the tectonic type overrides nothing.
+    """
+
+    def resolve(value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        if value.keys() == {"centroid_depth_km", "values"}:
+            return float(
+                np.interp(
+                    centroid_depth_km, value["centroid_depth_km"], value["values"]
+                )
+            )
+        return {key: resolve(item) for key, item in value.items()}
+
+    return resolve(load_defaults(version).get("tectonic", {}).get(tectonic_type, {}))

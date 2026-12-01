@@ -10,6 +10,7 @@ import schema
 from rich.console import RenderableType
 from typer.testing import CliRunner, Result
 
+from workflow import defaults, realisations
 from workflow.defaults import DefaultsVersion
 from workflow.scripts import migrate
 from workflow.scripts.migrate import Action
@@ -549,3 +550,27 @@ def test_check_passes_for_rupture_generation_with_new_keys(tmp_path: Path) -> No
     result = run_cli(path, "--check")
     assert result.exit_code == 0, result.output
     assert read(path) == data
+
+
+def test_check_passes_for_segment_tables(tmp_path: Path) -> None:
+    """A source's own tables are not a difference from the defaults, which have none."""
+    data: dict[str, Any] = {
+        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        **copy.deepcopy(migrate._default_sections(NEW)),
+    }
+    for config in realisations.source_sections(
+        NEW, {"slab": defaults.source_overrides(NEW, "slab", 50.0)}
+    ):
+        data[config._config_key] = json.loads(json.dumps(config.to_dict()))
+    assert {"rupture_generation", "rupture_velocity", "hf"} <= {
+        key for key, section in data.items() if "segments" in section
+    }
+    path = write(tmp_path / "realisation.json", data)
+    prompter = Answers(fill=True, update=True, trim=True)
+
+    result = run_migrate(prompter, path)
+
+    assert not result.errors
+    assert prompter.asked == []
+    assert result.migrated == data
+    assert run_cli(path, "--check").exit_code == 0

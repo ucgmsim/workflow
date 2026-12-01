@@ -43,7 +43,7 @@ from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import focal_mechanism, magnitude_scaling, moment, sources
 from source_modelling.community_fault_model import NodalPlane
-from workflow import realisations
+from workflow import defaults, realisations
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     EmpiricalParameters,
@@ -62,6 +62,13 @@ TECT_TYPES = {
     focal_mechanism.TectonicType.SLAB: TectType.SUBDUCTION_SLAB,
 }
 """The ground motion model tectonic type for each tectonic type."""
+SCALING_RELATIONS = {
+    focal_mechanism.TectonicType.CRUSTAL: magnitude_scaling.ScalingRelation.LEONARD2014,
+    # Contreras (2022), from the group's subduction parameters summary (2026-04-09).
+    focal_mechanism.TectonicType.INTERFACE: magnitude_scaling.ScalingRelation.CONTRERAS_INTERFACE2017,
+    focal_mechanism.TectonicType.SLAB: magnitude_scaling.ScalingRelation.CONTRERAS_SLAB2020,
+}
+"""The default magnitude scaling relation for each tectonic type."""
 app = typer.Typer()
 
 
@@ -116,8 +123,8 @@ def gcmt_to_realisation(
         typer.Option(min=-180, max=180),
     ] = None,
     scaling_relation: Annotated[
-        magnitude_scaling.ScalingRelation, typer.Option(case_sensitive=False)
-    ] = magnitude_scaling.ScalingRelation.LEONARD2014,
+        magnitude_scaling.ScalingRelation | None, typer.Option(case_sensitive=False)
+    ] = None,
     nodal_plane: Annotated[
         NodalPlaneChoice, typer.Option()
     ] = NodalPlaneChoice.MOST_LIKELY,
@@ -159,13 +166,14 @@ def gcmt_to_realisation(
         The longitude coordinate of the hypocentre. Conflicts with shypo and dhypo.
     scaling_relation : magnitude_scaling.ScalingRelation, optional
         The magnitude scaling relation from source modelling to use.
-        Defaults to Leonard2014.
+        Defaults to the tectonic type's in `SCALING_RELATIONS`.
     nodal_plane : NodalPlaneChoice
         The nodal plane to use. Most likely will use the community fault model to
         choose a nodal plane that agrees with the tectonic fabric.
         Defaults to `MOST_LIKELY`.
     tectonic_type : focal_mechanism.TectonicType | None
-        The tectonic type used to select the empirical ground motion models.
+        The tectonic type used to select the empirical ground motion models,
+        the scaling relation and the source's own defaults.
         If not provided, it is classified from the solution with the NZ NSHM
         2022 rule (see `source_modelling.focal_mechanism`).
     solution_origin : Path | None
@@ -236,6 +244,8 @@ def gcmt_to_realisation(
         tectonic_type = classifier.tectonic_type(centroid, nodal_plane_1, nodal_plane_2)
     empirical_parameters = EmpiricalParameters.read_from_defaults(defaults_version)
     empirical_parameters.tect_type = TECT_TYPES[tectonic_type]
+    if scaling_relation is None:
+        scaling_relation = SCALING_RELATIONS[tectonic_type]
 
     # Calculate dip direction from strike (strike + 90 degrees for right-hand rule)
     dip_direction = (selected_nodal_plane.strike + 90) % 360
@@ -304,6 +314,15 @@ def gcmt_to_realisation(
         hypocentre = np.array([1 / 2, 1 / 2])
 
     source_config = SourceConfig(source_geometries={gcmt_event_id: source_geometry})
+    # A subduction source's own defaults, in the sections they change.
+    source_sections = realisations.source_sections(
+        defaults_version,
+        {
+            gcmt_event_id: defaults.source_overrides(
+                defaults_version, tectonic_type.value, centroid_depth
+            )
+        },
+    )
     magnitudes = Magnitudes(magnitudes={gcmt_event_id: magnitude})
     rakes = Rakes(rakes={gcmt_event_id: float(selected_nodal_plane.rake)})
     rupture_config = RupturePropagationConfig(
@@ -324,6 +343,7 @@ def gcmt_to_realisation(
         magnitudes,
         rakes,
         empirical_parameters,
+        *source_sections,
     ]:
         config.write_to_realisation(realisation_ffp)
 

@@ -1628,3 +1628,47 @@ bb:
   fhightop: 100.0
   fmax: 101.0
   site_amp_version: "ba2018"
+# Source parameters for subduction earthquakes, from the group's subduction parameters
+# summary (2026-04-09). gcmt-to-realisation writes every section a source's tectonic
+# class lists here, from the defaults above, with the source's values as its table in the
+# section's `segments` (see `realisations.source_sections`). Crustal sources take the
+# values above. A value given as `{centroid_depth_km, values}` is interpolated at the
+# centroid depth and held at the end values beyond it.
+tectonic:
+  interface:
+    rupture_velocity:
+      rvfrac: 0.75
+      rvfrac_shal: 1.0
+      rvfrac_deep: 1.0
+    rupture_generation:
+      slip:
+        coefficient_of_variation: 0.85
+      rise:
+        coefficient_of_variation: 0.85
+    hf:
+      source:
+        # 1 + 0.125 D MPa, capped at 8.5 MPa, with D each subfault's own depth:
+        # `depth_km` is kept as a profile, which generate-stoch evaluates.
+        stress_drop_bars:
+          depth_km: [0.0, 60.0]
+          values: [10.0, 85.0]
+  slab:
+    rupture_velocity:
+      rvfrac: 0.9
+      rvfrac_shal: 1.0
+      rvfrac_deep: 1.0
+    rupture_generation:
+      rise:
+        # The published slab rise-time coefficient c1 falls from 1.6 (D <= 30 km)
+        # to 0.96 (D >= 150 km) in genslip's moment-based form. The generator sets
+        # the mean rise time from the mean slip instead (slip_coefficient, 1.1 s/m
+        # by default), so this applies the same relative reduction, c1(D) / 1.6.
+        slip_coefficient:
+          centroid_depth_km: [30.0, 150.0]
+          values: [1.1, 0.66]
+    hf:
+      source:
+        # 5 + 0.2 D MPa, capped at 35 MPa, at each subfault's depth as above.
+        stress_drop_bars:
+          depth_km: [0.0, 150.0]
+          values: [50.0, 350.0]

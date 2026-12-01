@@ -50,11 +50,11 @@ type KeyPath = tuple[str, ...]
 
 
 def _is_realisation_configuration(cls: object) -> TypeGuard[_ConfigType]:
-    """Returns True if the class is a subclass of realisation configuration."""
+    """Returns True if the class is a realisation configuration with a section."""
     return (
-        cls != realisations.RealisationConfiguration
-        and inspect.isclass(cls)
+        inspect.isclass(cls)
         and issubclass(cls, realisations.RealisationConfiguration)
+        and hasattr(cls, "_config_key")
     )
 
 

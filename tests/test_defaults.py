@@ -146,3 +146,39 @@ def test_sw4_developer_command_sets_cfl(version: defaults.DefaultsVersion) -> No
     (developer,) = _sw4_commands(version, "developer")
     assert developer["parameters"]["cfl"] == 1.3
     assert developer["parameters"]["reporttiming"] is True
+
+
+@pytest.mark.parametrize(
+    ("tectonic_type", "depth_km", "stress_drop_bars", "slip_coefficient"),
+    [
+        ("interface", 20.0, ([0.0, 60.0], [10.0, 85.0]), None),
+        ("slab", 20.0, ([0.0, 150.0], [50.0, 350.0]), 1.1),
+        ("slab", 50.0, ([0.0, 150.0], [50.0, 350.0]), 1.1 - 0.44 * 20 / 120),
+        ("slab", 150.0, ([0.0, 150.0], [50.0, 350.0]), 0.66),
+        ("slab", 200.0, ([0.0, 150.0], [50.0, 350.0]), 0.66),
+    ],
+)
+def test_source_overrides_interpolate_with_depth(
+    tectonic_type: str,
+    depth_km: float,
+    stress_drop_bars: tuple[list[float], list[float]],
+    slip_coefficient: float | None,
+) -> None:
+    overrides = defaults.source_overrides(
+        defaults.DefaultsVersion.v26_7_1Hz, tectonic_type, depth_km
+    )
+    # The stress parameter stays a profile, for generate-stoch to evaluate at each
+    # subfault's depth; only centroid-depth tables are resolved here.
+    assert overrides["hf"]["source"]["stress_drop_bars"] == dict(
+        zip(("depth_km", "values"), stress_drop_bars)
+    )
+    assert overrides["rupture_velocity"]["rvfrac_shal"] == 1.0
+    rise = overrides["rupture_generation"]["rise"]
+    assert rise.get("slip_coefficient") == pytest.approx(slip_coefficient)
+
+
+def test_crustal_sources_override_nothing() -> None:
+    assert (
+        defaults.source_overrides(defaults.DefaultsVersion.v26_7_1Hz, "crustal", 10.0)
+        == {}
+    )

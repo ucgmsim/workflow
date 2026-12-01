@@ -9,7 +9,7 @@ Inputs
 1. A site table of the stations to simulate (`stations.parquet`, see `workflow.sites`),
 2. A 1D velocity model,
 3. A stoch slip model (HDF5) from `generate-stoch`,
-4. A realisation with domain parameters and metadata.
+4. A realisation with domain parameters, sources and metadata.
 
 Outputs
 -------
@@ -29,6 +29,8 @@ For More Help
 See the output of `hf-sim --help`.
 """
 
+import dataclasses
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -65,6 +67,7 @@ from workflow.realisations import (
     RealisationMetadata,
     RuptureVelocity,
     Seeds,
+    SourceConfig,
 )
 from workflow.realisations import (
     HFConfig as HFConfigDefaults,
@@ -81,19 +84,34 @@ def _build_config(
     hf_config: HFConfigDefaults,
     rupture_velocity: RuptureVelocity,
     domain_parameters: DomainParameters,
+    sources: Iterable[str],
 ) -> HfConfig:
     """Translate the realisation's configuration into the simulation's.
 
-    The realisation carries `stress_drop_bars` as a run-wide constant, but the simulation
-    takes it per subfault. It is left out here: the stress parameter comes from the slip
-    model `generate-stoch` writes.
+    The realisation carries `stress_drop_bars` as a constant or a depth profile, but the
+    simulation takes it per subfault. It is left out here: the stress parameter comes from
+    the slip model `generate-stoch` writes, as does each segment's rupture velocity (see
+    `_build_slip_model`). The simulation takes the rest of `hf` once for the whole event,
+    so every source must resolve to the same values of it.
+
+    Raises
+    ------
+    ValueError
+        If the sources' `hf` sections, less the stress parameter, differ.
     """
-    source: dict[str, Any] = _without(hf_config.source, "stress_drop_bars") | {
-        "rupture_velocity": RuptureVelocityTaper(
-            fraction=rupture_velocity.rvfrac,
-            shallow=rupture_velocity.rvfrac_shal,
-            deep=rupture_velocity.rvfrac_deep,
-            **hf_config.source["rupture_velocity"],
+    hf_config = realisations.agreed(
+        {
+            name: dataclasses.replace(
+                hf, source=_without(hf.source, "stress_drop_bars")
+            )
+            for name, hf in hf_config.for_sources(sources).items()
+        }
+    )
+    source: dict[str, Any] = hf_config.source | {
+        # Every segment replaces the event's taper with its own source's, but the
+        # simulation still takes one: the section's own values, without its segments.
+        "rupture_velocity": _taper(
+            rupture_velocity, **hf_config.source["rupture_velocity"]
         )
     }
     path: dict[str, Any] = hf_config.path | {
@@ -107,6 +125,16 @@ def _build_config(
         record=RecordParameters(
             duration_s=domain_parameters.duration, **hf_config.record
         ),
+    )
+
+
+def _taper(rupture_velocity: RuptureVelocity, sigma: float) -> RuptureVelocityTaper:
+    """The simulation's rupture-velocity taper for the realisation's multipliers."""
+    return RuptureVelocityTaper(
+        fraction=rupture_velocity.rvfrac,
+        shallow=rupture_velocity.rvfrac_shal,
+        deep=rupture_velocity.rvfrac_deep,
+        sigma=sigma,
     )
 
 
@@ -139,9 +167,40 @@ def read_stoch(stoch_ffp: Path) -> tuple[float, float, list[xr.Dataset]]:
         return float(tree.attrs["dx"]), float(tree.attrs["dy"]), planes
 
 
-def _build_slip_model(stoch_ffp: Path) -> SlipModel:
-    """Read a stoch slip model written by `generate-stoch` into a simulation slip model."""
+def _build_slip_model(
+    stoch_ffp: Path, rupture_velocities: dict[str, RuptureVelocity], sigma: float
+) -> SlipModel:
+    """Read a stoch slip model written by `generate-stoch` into a simulation slip model.
+
+    Each segment takes the rupture velocity of the plane's `source`. A plane without one,
+    from an SRF or an older stoch file, could be any of them, so it takes the value every
+    source shares.
+
+    Parameters
+    ----------
+    stoch_ffp : Path
+        Path to the slip model.
+    rupture_velocities : dict[str, RuptureVelocity]
+        Each source's rupture velocity, by name.
+    sigma : float
+        The scatter on every segment's rupture velocity, from the `hf` section.
+
+    Returns
+    -------
+    SlipModel
+        The slip model, one segment per plane.
+
+    Raises
+    ------
+    ValueError
+        If a plane names no source and the sources' rupture velocities differ.
+    """
     dx, dy, planes = read_stoch(stoch_ffp)
+
+    def taper(plane: xr.Dataset) -> RuptureVelocityTaper:
+        if "source" in plane.attrs:
+            return _taper(rupture_velocities[plane.attrs["source"]], sigma)
+        return _taper(realisations.agreed(rupture_velocities), sigma)
 
     def grid(plane: xr.Dataset, name: str) -> np.ndarray:
         # (down-dip, along-strike), which is how the simulation takes them.
@@ -164,6 +223,7 @@ def _build_slip_model(stoch_ffp: Path) -> SlipModel:
                 rise_time_s=grid(plane, "rise_time"),
                 rupture_time_s=grid(plane, "rupture_time"),
                 stress_drop_bars=grid(plane, "stress_drop"),
+                rupture_velocity=taper(plane),
             )
             for plane in planes
         ]
@@ -255,19 +315,28 @@ def run_hf(
     )
     stations = stations.sort_values("seed")
 
-    simulator = Simulator(
-        _build_slip_model(stoch_ffp),
-        _build_velocity_model(velocity_model_1d),
-        _build_config(hf_config, rupture_velocity, domain_parameters),
+    sources = list(
+        SourceConfig.read_from_realisation(realisation_ffp).source_geometries
     )
+    config = _build_config(hf_config, rupture_velocity, domain_parameters, sources)
+    simulator = Simulator(
+        _build_slip_model(
+            stoch_ffp,
+            rupture_velocity.for_sources(sources),
+            config.source.rupture_velocity.sigma,
+        ),
+        _build_velocity_model(velocity_model_1d),
+        config,
+    )
+    dt = config.record.dt
 
     # float32 throughout: this mirrors how the simulation truncates duration/dt to a
     # sample count, so the dask template matches what comes back. Rounding instead
     # overcounts by one whenever duration/dt has a fractional part >= 0.5.
-    nt = int(np.float32(domain_parameters.duration) / np.float32(hf_config.dt))
+    nt = int(np.float32(domain_parameters.duration) / np.float32(dt))
     # The record starts at the origin time. This was a configurable `t_sec` that every
     # realisation set to zero.
-    time = time_axis(np.arange(nt) * hf_config.dt, metadata.event_time)
+    time = time_axis(np.arange(nt) * dt, metadata.event_time)
 
     num_workers = utils.get_available_cores()
     memory_chunk = TARGET_CHUNK_BYTES // (len(COMPONENTS) * nt * np.float32().itemsize)
@@ -325,7 +394,7 @@ def run_hf(
         )
         dataset.attrs = {
             "start_sec": 0.0,
-            "dt": hf_config.dt,
+            "dt": dt,
             "nt": nt,
             "units": "cm/s^2",
         }

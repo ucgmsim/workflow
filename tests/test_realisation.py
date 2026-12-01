@@ -1201,6 +1201,93 @@ def test_sources(tmp_path: Path) -> None:
         assert json.load(f_old) == json.load(f_new)
 
 
+SEGMENTED = [
+    realisations.RuptureGenerationConfig,
+    realisations.RuptureVelocity,
+    realisations.HFConfig,
+]
+VERSION = defaults.DefaultsVersion.v26_7_1Hz
+SLAB = defaults.source_overrides(VERSION, "slab", 50.0)
+
+
+@pytest.mark.parametrize("config", SEGMENTED)
+def test_sections_without_segments_read_and_write_unchanged(
+    tmp_path: Path, config: type[realisations.PerSourceConfiguration]
+) -> None:
+    """A section written before `segments` existed reads, and writes back, as it was."""
+    realisation_ffp = tmp_path / "realisation.json"
+    default = config.read_from_defaults(VERSION)
+    realisation_ffp.write_text(json.dumps({config._config_key: default.to_dict()}))
+    section = json.loads(realisation_ffp.read_text())
+
+    read = config.read_from_realisation(realisation_ffp)
+    read.write_to_realisation(realisation_ffp)
+
+    assert "segments" not in section
+    assert read.segments == {}
+    assert json.loads(realisation_ffp.read_text()) == section
+
+
+@pytest.mark.parametrize("config", SEGMENTED)
+def test_segments_round_trip(
+    tmp_path: Path, config: type[realisations.PerSourceConfiguration]
+) -> None:
+    realisation_ffp = tmp_path / "realisation.json"
+    segmented = dataclasses.replace(
+        config.read_from_defaults(VERSION),
+        segments={"slab": SLAB[config._config_key]},
+    )
+    segmented.write_to_realisation(realisation_ffp)
+    assert config.read_from_realisation(realisation_ffp) == segmented
+
+
+def test_segment_tables_replace_the_keys_they_give() -> None:
+    """A segment's table replaces the keys it gives of the section's, and a depth
+    profile, one key, whole: the generator's own merge."""
+    rupture_generation = dataclasses.replace(
+        realisations.RuptureGenerationConfig.read_from_defaults(VERSION),
+        segments={"slab": {"rise": {"factor": {"type": "constant", "value": 2.0}}}},
+    )
+    resolved = rupture_generation.for_sources(["slab", "crustal"])
+    assert resolved["slab"].rise == rupture_generation.rise | {
+        "factor": {"type": "constant", "value": 2.0}
+    }
+    assert resolved["crustal"] == dataclasses.replace(rupture_generation, segments={})
+
+
+def test_segments_of_no_source_are_refused() -> None:
+    hf = dataclasses.replace(
+        realisations.HFConfig.read_from_defaults(VERSION),
+        segments={"slab": SLAB["hf"]},
+    )
+    with pytest.raises(ValueError, match="slab"):
+        hf.for_sources(["crustal"])
+
+
+@pytest.mark.parametrize(
+    ("config", "segment"),
+    [
+        (realisations.RuptureVelocity, {"rvfrac": -1.0}),
+        (realisations.RuptureVelocity, {"rvfrac_fast": 1.0}),
+        (realisations.HFConfig, {"source": {"stress_drop_bars": -1.0}}),
+        # The generator checks the tables' contents, but not which tables there are.
+        (realisations.RuptureGenerationConfig, {"speed": {"velocity_fraction": 0.8}}),
+    ],
+)
+def test_bad_segments_fail_validation(
+    tmp_path: Path,
+    config: type[realisations.PerSourceConfiguration],
+    segment: dict,
+) -> None:
+    realisation_ffp = tmp_path / "realisation.json"
+    section = config.read_from_defaults(VERSION).to_dict() | {
+        "segments": {"slab": segment}
+    }
+    realisation_ffp.write_text(json.dumps({config._config_key: section}))
+    with pytest.raises(schema.SchemaError):
+        config.read_from_realisation(realisation_ffp)
+
+
 EMOD3D_VERSIONS = [
     defaults.DefaultsVersion.v24_2_2_1,
     defaults.DefaultsVersion.v24_2_2_2,
