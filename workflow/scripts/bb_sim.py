@@ -8,15 +8,17 @@ Inputs
 ------
 1. A realisation file containing:
    - Realisation metadata,
-   - Domain parameters.
+   - Domain parameters,
+   - Sources and rupture propagation, if the broadband parameters set a back-arc
+     model (as a subduction source's defaults do).
 2. A site table of the simulated stations (`stations.parquet`, see `workflow.sites`),
 3. Low frequency waveform file,
 4. High frequency waveform file.
 
 Outputs
 -------
-An output broadband file in the HDF5 format, carrying each station's `vs30`, `z1pt0`
-and `z2pt5` alongside its waveform.
+An output broadband file in the HDF5 format, carrying each station's `vs30`, `z1pt0`,
+`z2pt5` and `backarc` (in the NZ NSHM 2022 back-arc polygon) alongside its waveform.
 
 Environment
 -----------
@@ -44,10 +46,22 @@ import scipy as sp
 import typer
 import xarray as xr
 
+import region_geo
 from qcore import cli
 from site_calculation import amplification
+from site_calculation.backarc import (
+    ABRAHAMSON_2016_BACKARC_FREQUENCIES,
+    BackarcModel,
+    abrahamson_2016_backarc,
+)
 from workflow import log_utils, realisations, sites, sw4, waveforms
-from workflow.realisations import BroadbandParameters, RealisationMetadata
+from workflow.distances import calculate_distances, locate_hypocentre
+from workflow.realisations import (
+    BroadbandParameters,
+    RealisationMetadata,
+    RupturePropagationConfig,
+    SourceConfig,
+)
 from workflow.schemas import SiteAmpModel
 
 SITE_AMP_MODELS = {
@@ -60,6 +74,13 @@ SITE_AMP_MODELS = {
         amplification.BAYLESS_ABRAHAMSON_2018_FREQUENCIES,
     ),
 }
+
+BACKARC_DISTANCES = {
+    BackarcModel.A16_SLAB: "hyp",
+    BackarcModel.A16_INTERFACE: "rrup",
+}
+"""The source-to-site distance (a `workflow.distances.Distances` field) each back-arc
+model takes."""
 
 app = typer.Typer()
 
@@ -169,11 +190,28 @@ def _broadband_component(
     n_fft = sp.fft.next_fast_len(component.sizes["time"], real=True)
     fft_freqs = np.fft.rfftfreq(n_fft, dt)
 
+    hf = component["hf"].values
+    pga = component["pga"].values
+    distance = component["backarc_distance"].values
+    backarc = ~np.isnan(distance)
+    if config.backarc_model and backarc.any():
+        # Back-arc attenuation comes before site amplification, so the nonlinear
+        # site term sees the PGA of the attenuated HF (as merged: tapered and at the
+        # broadband dt) rather than of the raw HF.
+        factor = amplification.interpolate_frequencies(
+            ABRAHAMSON_2016_BACKARC_FREQUENCIES,
+            fft_freqs,
+            abrahamson_2016_backarc(config.backarc_model, distance[backarc]),
+        )
+        hf = hf.copy()
+        hf[backarc] = amplification.amplify_waveform(hf[backarc], factor, n_fft)
+        pga = np.where(backarc, np.abs(hf).max(axis=-1), pga)
+
     # The amplification models require float64 inputs.
     amp = amp_model_fn(
         component["vs30"].values.astype(np.float64),
         component["vs30_sim"].values.astype(np.float64),
-        component["pga"].values.astype(np.float64) * G,
+        pga.astype(np.float64) * G,
     )
     amp = amplification.interpolate_frequencies(amp_model_freqs, fft_freqs, amp)
     # Constrain the amplification to the [fmin, fmax] band, tapering
@@ -181,7 +219,7 @@ def _broadband_component(
     amplification.amp_lowpass(fft_freqs, amp, config.fmin, config.fmidbot)
     amplification.amp_highpass(fft_freqs, amp, config.fhightop, config.fmax)
 
-    hf = amplification.amplify_waveform(component["hf"].values, amp, n_fft)
+    hf = amplification.amplify_waveform(hf, amp, n_fft)
     lf = component["lf"].values
     if filter_legs in (FilterLeg.HF, FilterLeg.BOTH):
         hf = amplification.bwfilter(hf, dt, config.flo, amplification.Band.HIGHPASS)
@@ -197,11 +235,17 @@ def _process_bb_chunk(
     vs30: xr.DataArray,
     vs30_sim: xr.DataArray,
     hf_pga: xr.DataArray,
+    backarc_distance: xr.DataArray | None = None,
+    *,
     dt: float,
     config: BroadbandParameters,
     filter_legs: FilterLeg,
 ) -> xr.DataArray:
-    """Compute broadband waveforms for a chunk of stations."""
+    """Compute broadband waveforms for a chunk of stations.
+
+    `backarc_distance` is the back-arc model's distance at back-arc stations and
+    NaN elsewhere, or None without a back-arc model.
+    """
     # Only the index coordinates: the LF and HF files each carry their own
     # station latitude/longitude (at different precisions), which would
     # conflict when merged.
@@ -212,6 +256,11 @@ def _process_bb_chunk(
             "pga": hf_pga.reset_coords(drop=True),
             "vs30": vs30.reset_coords(drop=True),
             "vs30_sim": vs30_sim.reset_coords(drop=True),
+            "backarc_distance": (
+                xr.full_like(vs30, np.nan)
+                if backarc_distance is None
+                else backarc_distance
+            ).reset_coords(drop=True),
         }
     )
     # Site amplification depends on each component's PGA, and one component at
@@ -283,7 +332,8 @@ def combine_hf_and_lf(
 
     bb_dt = min(float(lf.attrs["dt"]), float(hf.attrs["dt"]))
 
-    # Site amplification depends on the untapered HF PGA.
+    # Site amplification depends on the untapered HF PGA, except at stations the
+    # back-arc factor attenuates (see `_broadband_component`).
     hf_pga = abs(hf["waveform"]).max("time")
 
     if not np.isclose(lf.attrs["dt"], bb_dt):
@@ -305,16 +355,33 @@ def combine_hf_and_lf(
         .to_xarray()
         .chunk(station=n_stations)
     )
+    site_parameters["backarc"] = (
+        "station",
+        region_geo.in_backarc(lf["longitude"], lf["latitude"]),
+    )
     vs30 = site_parameters["vs30"]
     # The Vs30 the HF waveforms are amplified from, as recorded by hf-sim.
     vs30_sim = hf["vref"]
+
+    backarc_distance = None
+    if broadband_config.backarc_model:
+        source_config = SourceConfig.read_from_realisation(realisation_ffp)
+        hypocentre = locate_hypocentre(
+            source_config,
+            RupturePropagationConfig.read_from_realisation(realisation_ffp),
+        )
+        distances = calculate_distances(source_config, hypocentre, lf)
+        distance = getattr(distances, BACKARC_DISTANCES[broadband_config.backarc_model])
+        backarc_distance = distance.where(site_parameters["backarc"]).chunk(
+            station=n_stations
+        )
 
     # map_blocks hands each block the matching station slice of every
     # argument. The output takes its coordinates from the LF waveform.
     bb_waveform = xr.map_blocks(
         _process_bb_chunk,
         lf_waveform,
-        args=(hf_waveform, vs30, vs30_sim, hf_pga),
+        args=(hf_waveform, vs30, vs30_sim, hf_pga, backarc_distance),
         kwargs={"dt": bb_dt, "config": broadband_config, "filter_legs": filter_legs},
         template=lf_waveform.astype(np.float32),
     )
@@ -327,6 +394,7 @@ def combine_hf_and_lf(
         "fhightop": broadband_config.fhightop,
         "fmax": broadband_config.fmax,
         "site_amp_model": str(broadband_config.site_amp_version),
+        "backarc_model": str(broadband_config.backarc_model or "none"),
         "filter": str(filter_legs),
     }
     # The LF file's supergrid width describes the run that produced the
