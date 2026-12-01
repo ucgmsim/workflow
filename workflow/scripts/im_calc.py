@@ -41,12 +41,13 @@ import typer
 import xarray as xr
 
 import gm_models
+import region_geo
 from IM import ims, konno_ohmachi
 from IM.ims import IM
 from qcore import cli, coordinates
-from source_modelling import sources
 from source_modelling.sources import IsSource
 from workflow import realisations, sw4
+from workflow.distances import Distances, calculate_distances, locate_hypocentre
 from workflow.realisations import (
     DomainParameters,
     EmpiricalParameters,
@@ -76,6 +77,7 @@ COORDINATE_METADATA = {
         "description": "Depth to the 2.5 km/s shear-wave velocity horizon",
         "units": "km",
     },
+    "backarc": {"description": "In the back-arc (NZ NSHM 2022 polygon)"},
     "epi": {"description": "Epicentral distance", "units": "km"},
     "hyp": {"description": "Hypocentral distance", "units": "km"},
     "rrup": {"description": "Rupture distance", "units": "km"},
@@ -335,151 +337,6 @@ def _trace_polygon(source_geometries: dict[str, IsSource]) -> shapely.Geometry:
 
 
 @dataclasses.dataclass
-class Distances:
-    """Source-to-site distance measures, in kilometres."""
-
-    rrup: xr.DataArray
-    """Shortest distance to the rupture plane."""
-    rjb: xr.DataArray
-    """Shortest distance to the surface projection of the rupture."""
-    hyp: xr.DataArray
-    """Distance to the hypocentre."""
-    epi: xr.DataArray
-    """Distance to the epicentre."""
-    rx: xr.DataArray | None = None
-    """Strike-normal distance (GC2 T). Only defined for planar sources."""
-    ry: xr.DataArray | None = None
-    """Strike-parallel coordinate (GC2 U). Only defined for planar sources."""
-    ry0: xr.DataArray | None = None
-    """Strike-parallel distance off the end of the rupture (0 within its along-strike extent). Only defined for planar sources."""
-
-    def as_dict(self) -> dict[str, xr.DataArray]:
-        """Map distance measure name to distances, omitting undefined measures.
-
-        Returns
-        -------
-        dict
-            A map from distance measure name to per-station distances.
-        """
-        return {
-            field.name: value
-            for field in dataclasses.fields(self)
-            if (value := getattr(self, field.name)) is not None
-        }
-
-
-def calculate_distances(
-    source_geometries: SourceConfig,
-    hypocentre: np.ndarray,
-    broadband: xr.Dataset,
-) -> Distances:
-    """Calculate source-to-site distances for every station in the broadband.
-
-    Parameters
-    ----------
-    source_geometries : SourceConfig
-        The source geometries of the realisation.
-    hypocentre : np.ndarray
-        The hypocentre, in latitude, longitude, depth format.
-    broadband : xr.Dataset
-        The broadband waveform dataset, supplying the station locations.
-
-    Returns
-    -------
-    Distances
-        The distance measures for each station, in kilometres. `rx` and `ry`
-        are only calculated if every source in the realisation is planar.
-    """
-    latitude = broadband.latitude.values
-    longitude = broadband.longitude.values
-    station_locations = np.stack((latitude, longitude), axis=-1)
-
-    # TODO: Cannot use the vectorised form of rjb and rrup just yet because
-    # source modelling lacks the vectorised calculations on the Point class.
-    rrup = xr.DataArray(
-        np.array(
-            [
-                min(
-                    source.rrup_distance(np.append(station, 0))
-                    for source in source_geometries.source_geometries.values()
-                )
-                for station in station_locations
-            ]
-        )
-        / 1000,
-        dims=["station"],
-        coords={"station": broadband.station},
-    )
-    rjb = xr.DataArray(
-        np.array(
-            [
-                min(
-                    source.rjb_distance(np.append(station, 0))
-                    for source in source_geometries.source_geometries.values()
-                )
-                for station in station_locations
-            ]
-        )
-        / 1000,
-        dims=["station"],
-        coords={"station": broadband.station},
-    )
-
-    hyp = xr.DataArray(
-        coordinates.distance_between_wgs_depth_coordinates(
-            np.c_[station_locations, np.zeros_like(latitude)],
-            hypocentre,
-        )
-        / 1000,
-        dims=["station"],
-        coords={"station": broadband.station},
-    )
-    epi = xr.DataArray(
-        coordinates.distance_between_wgs_depth_coordinates(
-            station_locations,
-            hypocentre[:2],
-        )
-        / 1000,
-        dims=["station"],
-        coords={"station": broadband.station},
-    )
-
-    distances = Distances(rrup=rrup, rjb=rjb, hyp=hyp, epi=epi)
-    all_faults_have_rx_ry = all(
-        isinstance(source, sources.Plane | sources.Fault)
-        for source in source_geometries.source_geometries.values()
-    )
-    if all_faults_have_rx_ry:
-        faults = list(source_geometries.source_geometries.values())
-        rx, ry = sources.multi_fault_rx_ry_distance(
-            faults,  # ty: ignore[invalid-argument-type]
-            station_locations,
-        )
-        rx /= 1000.0
-        ry /= 1000.0
-        ry0 = (
-            sources.ry0_distance(
-                faults,  # ty: ignore[invalid-argument-type]
-                station_locations,
-            )
-            / 1000.0
-        )
-        distances.rx = xr.DataArray(
-            rx,
-            dims="station",
-            coords={"station": broadband.station},
-        )
-        distances.ry = xr.DataArray(
-            ry, dims="station", coords={"station": broadband.station}
-        )
-        distances.ry0 = xr.DataArray(
-            ry0, dims="station", coords={"station": broadband.station}
-        )
-
-    return distances
-
-
-@dataclasses.dataclass
 class SourceParameters:
     """Rupture parameters describing the realisation as a single source."""
 
@@ -571,6 +428,8 @@ class SiteParameters:
     """Depth to the 1.0 km/s shear-wave velocity horizon (km)."""
     z2pt5: xr.DataArray
     """Depth to the 2.5 km/s shear-wave velocity horizon (km)."""
+    backarc: xr.DataArray
+    """Whether the station is in the back-arc (NZ NSHM 2022 polygon)."""
 
     def as_dict(self) -> dict[str, xr.DataArray]:
         """Map site parameter name to per-station values.
@@ -597,15 +456,21 @@ def read_site_parameters(broadband: xr.Dataset) -> SiteParameters:
     Returns
     -------
     SiteParameters
-        The site parameters.
+        The site parameters, with the stations located in the back-arc as
+        `bb-sim` locates them.
     """
     # One float per station; load them eagerly rather than letting them
     # propagate as dask arrays into the distance/site coordinates.
     return SiteParameters(
         **{
-            field.name: broadband[field.name].astype(np.float64).load()
-            for field in dataclasses.fields(SiteParameters)
-        }
+            name: broadband[name].astype(np.float64).load()
+            for name in ("vs30", "z1pt0", "z2pt5")
+        },
+        backarc=xr.DataArray(
+            region_geo.in_backarc(broadband["longitude"], broadband["latitude"]),
+            dims="station",
+            coords={"station": broadband["station"].values},
+        ),
     )
 
 
@@ -645,8 +510,7 @@ def empirical_inputs(
             "z1pt0": site_parameters.z1pt0,
             "z2pt5": site_parameters.z2pt5,
             "vs30measured": False,
-            # TODO: Calculate backarc!
-            "backarc": False,
+            "backarc": site_parameters.backarc,
         }
         | distances.as_dict()
         # `gm_models` names the hypocentral distance `rhypo` (BCH_16 slab).
@@ -943,9 +807,7 @@ def calculate_intensity_measures(
             ],
         )
 
-    hypocentre = source_geometries.source_geometries[
-        rup_prop_config.initial_fault
-    ].fault_coordinates_to_wgs_depth_coordinates(rup_prop_config.hypocentre)
+    hypocentre = locate_hypocentre(source_geometries, rup_prop_config)
     distances = calculate_distances(source_geometries, hypocentre, broadband)
     rakes = Rakes.read_from_realisation(realisation_ffp)
     source_parameters = calculate_source_parameters(

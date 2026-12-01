@@ -9,9 +9,8 @@ import xarray as xr
 from gm_models.constants import TectType
 from IM import ims
 from IM.ims import IM
-from qcore import coordinates
-from source_modelling import sources
 from workflow import realisations
+from workflow.distances import Distances
 from workflow.scripts import im_calc
 
 
@@ -41,40 +40,6 @@ def test_every_empirical_im_has_a_component() -> None:
     assert set(im_calc.EMPIRICAL_COMPONENTS) == set(im_calc.EMPIRICAL_IM_NAMES)
 
 
-def test_calculate_distances_reports_rx_ry_ry0_in_km() -> None:
-    # A vertical, north-striking 20 km plane centred on the origin (NZTM),
-    # with one station 10 km east of the centroid and one 30 km north.
-    centroid_nztm = np.array([5_180_000.0, 1_570_000.0, 5_000.0])
-    plane = sources.Plane.from_centroid_strike_dip(
-        coordinates.nztm_to_wgs_depth(centroid_nztm),
-        dip=90.0,
-        length=20.0,
-        width=10.0,
-        strike_nztm=0.0,
-    )
-    stations_nztm = centroid_nztm[:2] + np.array([[0.0, 10_000.0], [30_000.0, 0.0]])
-    stations = coordinates.nztm_to_wgs_depth(stations_nztm)
-    broadband = xr.Dataset(
-        coords={
-            "station": ["EAST", "NRTH"],
-            "latitude": ("station", stations[:, 0]),
-            "longitude": ("station", stations[:, 1]),
-        }
-    )
-
-    distances = im_calc.calculate_distances(
-        realisations.SourceConfig(source_geometries={"plane": plane}),
-        np.array([*coordinates.nztm_to_wgs_depth(centroid_nztm[:2]), 5.0]),
-        broadband,
-    )
-
-    assert distances.rx is not None and distances.ry0 is not None
-    assert abs(distances.rx.sel(station="EAST").item()) == pytest.approx(10.0, abs=0.1)
-    assert distances.ry0.sel(station="EAST").item() == pytest.approx(0.0, abs=0.1)
-    assert distances.ry0.sel(station="NRTH").item() == pytest.approx(20.0, abs=0.1)
-    assert set(distances.as_dict()) <= set(im_calc.COORDINATE_METADATA)
-
-
 def _station_values(values: list[float]) -> xr.DataArray:
     return xr.DataArray(
         np.array(values, dtype=np.float64),
@@ -101,8 +66,9 @@ def test_calculate_empirical_names_statistics_for_create_imdb(
         vs30=_station_values([300.0, 500.0, 800.0]),
         z1pt0=_station_values([0.3, 0.2, 0.05]),
         z2pt5=_station_values([2.0, 1.5, 0.6]),
+        backarc=_station_values([0.0, 0.0, 0.0]).astype(bool),
     )
-    distances = im_calc.Distances(
+    distances = Distances(
         rrup=_station_values([5.0, 30.0, 120.0]),
         rjb=_station_values([3.0, 29.0, 119.0]),
         hyp=_station_values([10.0, 32.0, 121.0]),
@@ -132,6 +98,35 @@ def test_calculate_empirical_names_statistics_for_create_imdb(
     assert np.isfinite(psa.to_array()).all()
     # Ground motion decays with distance.
     assert (psa["mean"].diff("station") < 0).all()
+
+
+def test_empirical_models_see_stations_in_the_backarc() -> None:
+    """The back-arc flag is the station's location in the NZ NSHM 2022 polygon."""
+    # New Plymouth is in the back-arc, Wellington and Christchurch are not.
+    broadband = xr.Dataset(
+        {name: _station_values([400.0] * 3) for name in ("vs30", "z1pt0", "z2pt5")},
+        coords={
+            "latitude": ("station", [-39.06, -41.3, -43.5]),
+            "longitude": ("station", [174.07, 174.8, 172.5]),
+        },
+    )
+    zero = _station_values([0.0] * 3)
+
+    inputs = im_calc.empirical_inputs(
+        im_calc.SourceParameters(
+            mag=6.5,
+            avg_rake=90.0,
+            avg_dip=60.0,
+            avg_ztor=1.0,
+            avg_zbot=15.0,
+            avg_width=16.2,
+            hypo_depth=8.0,
+        ),
+        im_calc.read_site_parameters(broadband),
+        Distances(rrup=zero, rjb=zero, hyp=zero, epi=zero),
+    )
+
+    np.testing.assert_array_equal(inputs["backarc"].values, [True, False, False])
 
 
 @pytest.mark.parametrize("tect_type", ["active_shallow", "ACTIVE_SHALLOW"])
