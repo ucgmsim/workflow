@@ -22,7 +22,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 import structlog.testing
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 from typer.testing import CliRunner
@@ -41,6 +41,7 @@ from workflow.scripts.validate_sfile import (
     SPACING_ATTRS,
     SURFACE_GROUP,
     VARS,
+    DatasetStats,
     Report,
     Severity,
     read_sfile,
@@ -386,11 +387,20 @@ def test_a_synthetic_tree_reports_what_a_real_hdf5_file_does(
     assert fingerprint(from_file) == fingerprint(report_of(tree))
 
 
+def _signed_zeros() -> npt.NDArray[np.float64]:
+    """A grid of -0.0 whose first row is +0.0, so chunking changes which zero
+    is seen first."""
+    values = np.full(SHAPE, -0.0)
+    values[0] = 0.0
+    return values
+
+
 @settings(deadline=None)
 @given(
     values=arrays(np.float64, SHAPE),
     chunk_rows=st.integers(min_value=1, max_value=SHAPE[0] + 2),
 )
+@example(values=_signed_zeros(), chunk_rows=1)
 def test_chunk_size_does_not_change_the_report(
     values: npt.NDArray[np.float64], chunk_rows: int
 ) -> None:
@@ -457,3 +467,22 @@ def test_measurements_are_only_logged_when_verbose(tree: Node, verbose: bool) ->
 
     logged = [entry for entry in entries if entry["event"] != "validation complete"]
     assert bool(logged) == verbose
+
+
+def test_a_zero_bound_is_reported_without_a_sign() -> None:
+    tree = sfile_tree()
+    grid(tree).update({"Cp": _signed_zeros(), "Rho": _signed_zeros()})
+
+    messages = [finding.message for finding in report_of(tree).findings]
+
+    assert not [m for m in messages if "[-0," in m or ", -0]" in m]
+
+
+def test_merging_zero_bounds_does_not_depend_on_the_order() -> None:
+    def zero(value: float) -> DatasetStats:
+        return DatasetStats(lo=value, hi=value, n_nan=0, n_inf=0, n_zero=1, n_neg=0)
+
+    forward = zero(0.0).merge(zero(-0.0))
+    backward = zero(-0.0).merge(zero(0.0))
+
+    assert repr((forward.lo, forward.hi)) == repr((backward.lo, backward.hi))
