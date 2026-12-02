@@ -192,3 +192,4 @@ devenv.local.nix
 
 # Generated from uv.lock by the container workflow.
 container/constraints.txt
+.claude/
