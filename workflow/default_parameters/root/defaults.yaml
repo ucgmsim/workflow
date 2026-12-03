@@ -245,7 +245,7 @@ rupture_generation:
     top_taper: 0.0
     bottom_taper: 0.0
   rise:
-    correlation: 0.9  # rtime1_scor
+    correlation: 0.9 # rtime1_scor
     # rtime1_sigma, which defaults to slip_sigma. genslip clips this field at zero
     # too, and floors the zeros to a one-sample pulse; as for slip, this draws from a
     # normal truncated at zero with the same spread instead.
@@ -270,17 +270,17 @@ rupture_generation:
       shallow: 0.0
       deep: 1.0
   rake:
-    sigma_deg: 15.0  # rake_sigma
+    sigma_deg: 15.0 # rake_sigma
   perturbation:
-    offset_s: 0.1  # -tsfac_bzero
-    coefficient: 0.5  # -tsfac_slope
-    correlation: 0.8  # tsfac1_scor
+    offset_s: 0.1 # -tsfac_bzero
+    coefficient: 0.5 # -tsfac_slope
+    correlation: 0.8 # tsfac1_scor
     # How far the front travels before it carries the full displacement, in units of
     # its spread. genslip has no counterpart: its displacement starts at full strength
     # at the hypocentre.
     blend_sigma: 4.0
   pulse:
-    dt_s: 0.005  # srf.dt
+    dt_s: 0.005 # srf.dt
     # genslip's default stype, OliuP2, the Liu-Archuleta-Hartzell pulse with beta_shal,
     # beta_mid and beta_deep across beta_shal_depth +/- beta_shal_depth_range and
     # beta_mid_depth +/- beta_mid_depth_range.
@@ -1643,6 +1643,19 @@ tectonic:
     rupture_generation:
       slip:
         coefficient_of_variation: 0.85
+        noise:
+          # Skardalatoudis et al. (2016) with the genslip log10(2*pi) offset.
+          [
+            {
+              relation:
+                {
+                  strike_exponent: 0.5,
+                  strike_offset: 2.54817986836,
+                  dip_exponent: 0.5,
+                  dip_offset: 2.38817986836,
+                },
+            },
+          ]
       rise:
         coefficient_of_variation: 0.85
     hf:
@@ -1662,6 +1675,19 @@ tectonic:
       rvfrac_shal: 1.0
       rvfrac_deep: 1.0
     rupture_generation:
+      slip:
+        noise:
+          [
+            {
+              relation:
+                {
+                  strike_exponent: 0.5,
+                  strike_offset: 2.54817986836,
+                  dip_exponent: 0.5,
+                  dip_offset: 2.38817986836,
+                },
+            },
+          ]
       rise:
         # The published slab rise-time coefficient c1 falls from 1.6 (D <= 30 km)
         # to 0.96 (D >= 150 km) in genslip's moment-based form. The generator sets
