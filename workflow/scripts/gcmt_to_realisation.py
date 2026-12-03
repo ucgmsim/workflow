@@ -157,13 +157,13 @@ def gcmt_to_realisation(
     hypocentre_strategy : SamplingStrategy
         Sampling strategy for the hypocentre strike and dip coordinates.
     shypo : float, optional
-        The initial hypocentre strike coordinate (0 - 1). Distribution is truncated normal with mean 0.5 and standard deviation 0.25.
+        The initial hypocentre strike coordinate (0 - 1). Must be given with dhypo. Distribution is truncated normal with mean 0.5 and standard deviation 0.25.
     dhypo : float, optional
-        The initial hypocentre down-dip coordinate (0 - 1). Distribution is truncated Weibull.
+        The initial hypocentre down-dip coordinate (0 - 1). Must be given with shypo. Distribution is truncated Weibull.
     lat_hypo : float, optional
-        The latitude coordinate of the hypocentre. Conflicts with shypo and dhypo.
+        The latitude coordinate of the hypocentre. Must be given with lon_hypo. Conflicts with shypo and dhypo.
     lon_hypo : float, optional
-        The longitude coordinate of the hypocentre. Conflicts with shypo and dhypo.
+        The longitude coordinate of the hypocentre. Must be given with lat_hypo. Conflicts with shypo and dhypo.
     scaling_relation : magnitude_scaling.ScalingRelation, optional
         The magnitude scaling relation from source modelling to use.
         Defaults to the tectonic type's in `SCALING_RELATIONS`.
@@ -185,6 +185,12 @@ def gcmt_to_realisation(
     ):
         raise typer.BadParameter(
             "The options shypo and dhypo are mutually exclusive with lat_hypo and lon_hypo."
+        )
+    if (shypo is None) != (dhypo is None):
+        raise typer.BadParameter("The options shypo and dhypo must be given together.")
+    if (lat_hypo is None) != (lon_hypo is None):
+        raise typer.BadParameter(
+            "The options lat_hypo and lon_hypo must be given together."
         )
 
     if solution_origin:
