@@ -7,6 +7,7 @@ import pyproj
 import pytest
 import shapely
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
+from nzcvm.config.layers.offshore import OffshoreBasinConfig
 from nzcvm.models.surface import Surface
 
 from workflow import velocity_model
@@ -39,6 +40,31 @@ def test_layers_refuse_an_empty_pipeline(nzcvm_settings: NZCVMSettings) -> None:
     """A pipeline with no layers left is refused."""
     with pytest.raises(ValueError, match="at least one"):
         velocity_model.layers(dataclasses.replace(nzcvm_settings, layers=[]))
+
+
+# Layer bottoms (m) of the Cant1D_v2 1D model, the offshore profile of NZVM
+# (Velocity-Model `EPtomo2010subMod.c`) and velocity_modelling
+# (`DEFAULT_OFFSHORE_1D_MODEL`). Its `.fd_modfile` gives each layer's bottom
+# depth in km, not its thickness.
+CANT1D_V2_BOTTOM_DEPTHS = [
+    50, 100, 150, 200, 300, 400, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000,
+    2200, 2400, 2600, 2800, 3000, 3200, 3400, 3600, 3800, 4000, 4200, 4400,
+    4600, 4800, 5000, 8000, 12000, 27000, 39000, 9999999,
+]  # fmt: skip
+
+
+def test_offshore_profile_is_cant1d_v2(nzcvm_settings: NZCVMSettings) -> None:
+    """The offshore layer's `bottom_depth`s are Cant1D_v2's layer bottoms.
+
+    nzcvm reads `bottom_depth` as the depth of each layer's base, so these are
+    the model file's depths in metres, not a running sum of them.
+    """
+    (offshore,) = (
+        layer
+        for layer in nzcvm_settings.layers
+        if isinstance(layer, OffshoreBasinConfig)
+    )
+    assert [layer.bottom_depth for layer in offshore.model] == CANT1D_V2_BOTTOM_DEPTHS
 
 
 def test_query_reads_a_column(query: velocity_model.PointQuery) -> None:
