@@ -249,7 +249,10 @@ def test_gcmt_to_realisation_rejects_lone_hypocentre_option(
             realisation_ffp,
             gcmt_to_realisation.SourceType.FINITE_FAULT,
             solution_origin=solutions_ffp,
-            **hypocentre_option,
+            shypo=hypocentre_option.get("shypo"),
+            dhypo=hypocentre_option.get("dhypo"),
+            lat_hypo=hypocentre_option.get("lat_hypo"),
+            lon_hypo=hypocentre_option.get("lon_hypo"),
         )
 
     assert not realisation_ffp.exists()
