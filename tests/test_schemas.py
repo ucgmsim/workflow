@@ -217,3 +217,47 @@ def test_stoch_config_rejects_target_below_minimum(axis: str) -> None:
     }
     with pytest.raises(SchemaError, match="_stoch_bounds_contain_target"):
         schemas.STOCH_CONFIG_SCHEMA.validate(config)
+
+
+# --- HF stress drop profiles ---------------------------------------------------
+
+
+def _hf_config(stress_drop_bars: float | dict) -> dict:
+    hf = realisations.HFConfig.read_from_defaults(
+        defaults.DefaultsVersion.v26_7_1Hz
+    ).to_dict()
+    hf["source"]["stress_drop_bars"] = stress_drop_bars
+    return hf
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        {"depth_km": [0.0, 60.0], "values": [10.0, 85.0]},
+        {"depth_km": [0.0, 150.0], "values": [50.0, 350.0]},
+        {"depth_km": [5.0], "values": [50.0]},
+    ],
+)
+def test_hf_schema_accepts_increasing_stress_drop_profile(profile: dict) -> None:
+    """A non-empty profile with increasing depths and one value per depth is valid."""
+    validated = schemas.HF_CONFIG_SCHEMA.validate(_hf_config(profile))
+    assert validated["source"]["stress_drop_bars"] == profile
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        {"depth_km": [60.0, 0.0], "values": [85.0, 10.0]},
+        {"depth_km": [0.0, 30.0, 30.0], "values": [10.0, 50.0, 85.0]},
+        {"depth_km": [0.0, 30.0, 60.0], "values": [10.0, 85.0]},
+        {"depth_km": [], "values": []},
+    ],
+)
+def test_hf_schema_rejects_invalid_stress_drop_profile(profile: dict) -> None:
+    """A decreasing, mismatched or empty profile is rejected, for a source too."""
+    with pytest.raises(SchemaError):
+        schemas.HF_CONFIG_SCHEMA.validate(_hf_config(profile))
+    hf = _hf_config(10.0)
+    hf["segments"] = {"fault": {"source": {"stress_drop_bars": profile}}}
+    with pytest.raises(SchemaError):
+        schemas.HF_CONFIG_SCHEMA.validate(hf)
