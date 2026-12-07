@@ -1298,7 +1298,7 @@ def test_bad_segments_fail_validation(
 @pytest.mark.parametrize(
     ("tectonic_type", "backarc_model"),
     [
-        ("interface", BackarcModel.A16_INTERFACE),
+        ("interface", None),
         ("slab", BackarcModel.A16_SLAB),
         ("crustal", None),
     ],
