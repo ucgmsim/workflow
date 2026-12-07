@@ -1665,10 +1665,6 @@ tectonic:
         stress_drop_bars:
           depth_km: [0.0, 60.0]
           values: [10.0, 85.0]
-    # The NSHM and Dupuis et al. apply the back-arc term to slab events only. It is
-    # applied to interface events too at the group's request.
-    bb:
-      backarc_model: a16_interface
   slab:
     rupture_velocity:
       rvfrac: 0.9
