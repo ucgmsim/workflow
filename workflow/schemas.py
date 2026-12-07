@@ -8,6 +8,7 @@ for a description of realisations and the schemas.
 
 import dataclasses
 import datetime
+import itertools
 import math
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -167,6 +168,28 @@ def _is_valid_dip(dip: float) -> bool:
 
 def _is_proportion(x: float) -> bool:
     return 0 <= x <= 1
+
+
+def _is_depth_profile(profile: dict) -> bool:
+    """Check that a depth profile can be interpolated.
+
+    Parameters
+    ----------
+    profile : dict
+        The profile, with `depth_km` and `values` lists.
+
+    Returns
+    -------
+    bool
+        True if `depth_km` is non-empty and strictly increasing, with one
+        value for each depth.
+    """
+    depths = profile["depth_km"]
+    return (
+        len(depths) > 0
+        and len(depths) == len(profile["values"])
+        and all(a < b for a, b in itertools.pairwise(depths))
+    )
 
 
 def _is_correct_corner_shape(corners: np.ndarray) -> bool:
@@ -1207,7 +1230,10 @@ HF_CONFIG_SCHEMA = _with_segments(
                     description="Brune stress parameter: one value, or a profile interpolated at each subfault's depth",
                 ): Or(
                     And(NUMBER, _is_positive),
-                    {"depth_km": [NUMBER], "values": [And(NUMBER, _is_positive)]},
+                    And(
+                        {"depth_km": [NUMBER], "values": [And(NUMBER, _is_positive)]},
+                        _is_depth_profile,
+                    ),
                 ),
                 Literal(
                     "corner_frequency_constant",
