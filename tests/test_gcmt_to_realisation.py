@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+import typer
 
 from gm_models.constants import TectType
 from source_modelling import focal_mechanism, magnitude_scaling, sources
@@ -222,3 +223,36 @@ def test_gcmt_to_realisation_warns_below_scaling_range(tmp_path: Path) -> None:
             gcmt_to_realisation.SourceType.FINITE_FAULT,
             solution_origin=solutions_ffp,
         )
+
+
+@pytest.mark.parametrize(
+    "hypocentre_option",
+    [
+        {"shypo": 0.1},
+        {"dhypo": 0.2},
+        {"lat_hypo": -42.69},
+        {"lon_hypo": 173.02},
+    ],
+)
+def test_gcmt_to_realisation_rejects_lone_hypocentre_option(
+    tmp_path: Path, hypocentre_option: dict[str, float]
+) -> None:
+    """Half of a hypocentre pair is rejected rather than silently ignored."""
+    solutions_ffp = tmp_path / "solutions.csv"
+    SOLUTIONS.to_csv(solutions_ffp, index=False)
+    realisation_ffp = tmp_path / "realisation.json"
+
+    with pytest.raises(typer.BadParameter, match="must be given together"):
+        gcmt_to_realisation.gcmt_to_realisation(
+            "2016p858000",
+            DefaultsVersion.v24_2_2_1,
+            realisation_ffp,
+            gcmt_to_realisation.SourceType.FINITE_FAULT,
+            solution_origin=solutions_ffp,
+            shypo=hypocentre_option.get("shypo"),
+            dhypo=hypocentre_option.get("dhypo"),
+            lat_hypo=hypocentre_option.get("lat_hypo"),
+            lon_hypo=hypocentre_option.get("lon_hypo"),
+        )
+
+    assert not realisation_ffp.exists()
