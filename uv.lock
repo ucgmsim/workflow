@@ -1958,7 +1958,7 @@ wheels = [
 
 [[package]]
 name = "nzcvm"
-version = "2026.11.2"
+version = "2026.12.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dask", extra = ["array", "diagnostics", "distributed"] },
@@ -1980,16 +1980,16 @@ dependencies = [
     { name = "zarr" },
     { name = "zfpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/7e/0ef0ad153df304b7e6c8a64c522725f09c73bb53988ae5600deddeaa96b4/nzcvm-2026.11.2.tar.gz", hash = "sha256:359840e8c59d59c76300e627996476347a22ef99dc8aa347526829d4bfc67a41", size = 233883, upload-time = "2026-11-09T03:06:08.507Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/17/a5/2c3c8285966f4462711db8ddb745eb86e8d68d212d4581651e4ac627e58d/nzcvm-2026.12.2.tar.gz", hash = "sha256:be0fdfa87221ee544a932ae131d3acb6ce6e05761158ee9515ba362e88c99f4d", size = 259184, upload-time = "2026-12-07T23:28:51.177Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/0b/b2706fcd0559df5062e4fff38a56e4b7c5db2c3df23f3db65cc79018f4c2/nzcvm-2026.11.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:2ef5b7fdd6b658cfc38cf5136471d9a44204f3209404b6138c7df0af5584f926", size = 606661, upload-time = "2026-11-09T03:05:56.801Z" },
-    { url = "https://files.pythonhosted.org/packages/71/37/fbec79de3d8407a0a4585de7057fadfb61a1f07fd219b91398b6408c45c8/nzcvm-2026.11.2-cp313-cp313-macosx_11_0_x86_64.whl", hash = "sha256:0f458a0033f6635ce21412367e7390cc8f83b9bcdb26cc03d7821c9576a02319", size = 628756, upload-time = "2026-11-09T03:05:58.22Z" },
-    { url = "https://files.pythonhosted.org/packages/6e/11/c7d217a5ed52f97a8911f1a4d92314237c20178cd4c23074ed87db4d141b/nzcvm-2026.11.2-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:d5f852948a77c4fb13a62fcdc6560ac1f05dfc99579988caacc872e8e9524b07", size = 666520, upload-time = "2026-11-09T03:05:59.533Z" },
-    { url = "https://files.pythonhosted.org/packages/94/14/8517f0cbf506211b52ea39ced2cc436bf2b7e21b0aa528f20b51521e9ff8/nzcvm-2026.11.2-cp313-cp313-win_amd64.whl", hash = "sha256:c336d1635c0e477d76b468523af36fa6139bbbe081537da49b9ca2d250f218c0", size = 529887, upload-time = "2026-11-09T03:06:01.017Z" },
-    { url = "https://files.pythonhosted.org/packages/1f/bb/96d2224c95ee39d3d49334c6bf9c56789fc747b58ead77c5a8fd49a5aa68/nzcvm-2026.11.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:5de2e612ed677717fb93930c12f8ee207804a990449c3d3b60ba85a6cde238cf", size = 606158, upload-time = "2026-11-09T03:06:02.416Z" },
-    { url = "https://files.pythonhosted.org/packages/46/ac/7ff0f56e0f5e5b8e7b112ce2bcfdc025f42d11f3ae3a809f20e218122388/nzcvm-2026.11.2-cp314-cp314-macosx_11_0_x86_64.whl", hash = "sha256:1e3f4d72f88cf3ac0899c0f2dab3536babcfc35e3f7cf3d0b757cbcd1ad3cfe7", size = 628435, upload-time = "2026-11-09T03:06:03.8Z" },
-    { url = "https://files.pythonhosted.org/packages/70/7b/214a3c1ed1681e6a99917c3d21ef77ffc06d45465419b973bb2e81f18681/nzcvm-2026.11.2-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:977eb9bdbcca621510505cc6e09ff00c85c4e3883300141bed0f3da594c9cc4a", size = 666421, upload-time = "2026-11-09T03:06:05.093Z" },
-    { url = "https://files.pythonhosted.org/packages/2c/6a/a057734498073886d7c8caeac42ef937f7178bbe2ec83dd8fb7e74714f79/nzcvm-2026.11.2-cp314-cp314-win_amd64.whl", hash = "sha256:7f5c4c9a5d53e36e0b694f695cf25673d75c40c8cb9828196b8f14d64d5f38fb", size = 542549, upload-time = "2026-11-09T03:06:06.977Z" },
+    { url = "https://files.pythonhosted.org/packages/13/c7/9a26d444ef013dbff63110734e68e018822b758fd3b41077b328b20913e0/nzcvm-2026.12.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:7b588be91496ff07a046de5a5871c5c40a9679b89e8a4a3a97671a0bb01e35fe", size = 627768, upload-time = "2026-12-07T23:28:39.077Z" },
+    { url = "https://files.pythonhosted.org/packages/26/9b/30fd18e7149cefc13239466eba82552603e0d4517464276da7d202e0c843/nzcvm-2026.12.2-cp313-cp313-macosx_11_0_x86_64.whl", hash = "sha256:1623da192bb7b66ba0c63cdca1a9584e758403ec82233bd6e3b6cb45559208de", size = 653434, upload-time = "2026-12-07T23:28:40.617Z" },
+    { url = "https://files.pythonhosted.org/packages/13/32/6c98915141bb04829c00f7afb87065944318e5a5d65308d908b36b417981/nzcvm-2026.12.2-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:a048550a80d29f195735c152995bea04c6ad1c9a6d5d4056e44418b6bf1f28d2", size = 691300, upload-time = "2026-12-07T23:28:42.351Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/ce/134554d40a334a212f1aba019754e3eefdc860a84def206ebd3ea7fc62f6/nzcvm-2026.12.2-cp313-cp313-win_amd64.whl", hash = "sha256:d67da680286f5c847eddc5a2bd52f45c0119c552b8de38539f4c7cf5f78cd728", size = 558521, upload-time = "2026-12-07T23:28:43.817Z" },
+    { url = "https://files.pythonhosted.org/packages/51/ba/1f7f0b87a33c25cbd8c4166d93f50de0afd63ec31d1636448ff6339cc451/nzcvm-2026.12.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:4d06b179cafd75f330c166e669d284a27971ee16ccdf9c355db80c3ee400dc5f", size = 627771, upload-time = "2026-12-07T23:28:45.549Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/9d/61d92e9bbaa1c86ef6379c0fab8f4adb17c0340f4ce57f4a855fe603e17c/nzcvm-2026.12.2-cp314-cp314-macosx_11_0_x86_64.whl", hash = "sha256:e0e4f2141e831a8a8488e04de3a16bb8875bc9bc1be24cc48dc447d031cdcb05", size = 653382, upload-time = "2026-12-07T23:28:46.943Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/d3/a6bfc976dc520fb5fdc761a8b7ebfe223f69283af6744c875f0d01aabf02/nzcvm-2026.12.2-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:fc6161f8ace2a9cf096c3a12574e8f3dcd07febe5a9d735a08109048cf33c718", size = 691253, upload-time = "2026-12-07T23:28:48.3Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/87/738f2941ef56f346dd9607e3b75763ea788d2b9a41345cfd095fc5e65e2d/nzcvm-2026.12.2-cp314-cp314-win_amd64.whl", hash = "sha256:5e8d04e04191e1db7b5afbb358a138a11ece05d2dd38b703ee54e38d6e59889c", size = 571992, upload-time = "2026-12-07T23:28:49.789Z" },
 ]
 
 [[package]]
@@ -3478,7 +3478,7 @@ requires-dist = [
     { name = "npdlint", marker = "extra == 'dev'" },
     { name = "nshmdb", specifier = ">=2026.10.2" },
     { name = "numpy" },
-    { name = "nzcvm", specifier = ">=2026.11.2" },
+    { name = "nzcvm", specifier = ">=2026.12.2" },
     { name = "pandas", extras = ["hdf5", "parquet"] },
     { name = "pandas-stubs", marker = "extra == 'types'" },
     { name = "parse", specifier = ">=1.21.0" },
