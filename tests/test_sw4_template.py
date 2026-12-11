@@ -15,6 +15,7 @@ import pytest
 from nzcvm.config.grids.terrain import Decay, SleveDecay
 from nzcvm.formats import sfile
 
+from source_modelling import crs as source_crs
 from workflow import defaults, sw4
 from workflow.bounding_box import BoundingBox
 from workflow.realisations import (
@@ -55,10 +56,44 @@ def domain() -> BoundingBox:
     )
 
 
+def sfile_origin_azimuth(
+    domain: BoundingBox, shape: tuple[int, int], resolution: float
+) -> np.ndarray:
+    """The origin and azimuth of an sfile centred on a domain, along its axes.
+
+    As `create-nzvm-input` grids it: in the domain's CRS, at the domain's grid
+    bearing.
+
+    Parameters
+    ----------
+    domain : BoundingBox
+        The domain the sfile is centred on.
+    shape : tuple[int, int]
+        The (north, east) gridpoint counts of the coarsest grid.
+    resolution : float
+        The coarsest grid's horizontal spacing, in metres.
+
+    Returns
+    -------
+    np.ndarray
+        The sfile's ``[lon, lat, azimuth]`` of its bottom-left corner.
+    """
+    north_m, east_m = (np.array(shape) - 1) * resolution
+    bearing = np.radians(domain.bearing)
+    north_axis = np.array([np.sin(bearing), np.cos(bearing)])
+    east_axis = np.array([np.cos(bearing), -np.sin(bearing)])
+    origin = (
+        domain.bounds.mean(axis=0) - north_m / 2 * north_axis - east_m / 2 * east_axis
+    )
+    lat, lon = source_crs.projected_to_wgs_depth(origin, domain.crs)
+    return np.array([lon, lat, domain.bearing])
+
+
 def write_sfile(
     path: Path,
     shape: tuple[int, int],
     resolution: float,
+    origin_azimuth: np.ndarray,
     topography_height: float = 500.0,
     zmax: float = 1_000_000.0,
 ) -> None:
@@ -72,13 +107,15 @@ def write_sfile(
         The (north, east) gridpoint counts of the coarsest grid.
     resolution : float
         The coarsest grid's horizontal spacing, in metres.
+    origin_azimuth : np.ndarray
+        The ``[lon, lat, azimuth]`` of the grid's bottom-left corner.
     topography_height : float
         The highest topography in the model, in metres above sea level.
     zmax : float
         The depth of the bottom of the model, in metres.
     """
     with h5py.File(path, "w") as f:
-        f.attrs[sfile.ORIGIN_AZIM_ATTR] = np.array([172.5, -43.5, 35.0])
+        f.attrs[sfile.ORIGIN_AZIM_ATTR] = origin_azimuth
         f.attrs[sfile.MIN_MAX_DEPTH_ATTR] = np.array([-topography_height, zmax])
         material = f.create_group(sfile.MATERIAL_GROUP)
         # A finer grid over the same footprint, to check the reader picks the
@@ -109,6 +146,8 @@ def render(
     defaults_version: defaults.DefaultsVersion = defaults.DefaultsVersion.v26_7_1Hz,
     decay: Decay | None = None,
     topography_command: bool = True,
+    origin_azimuth: np.ndarray | None = None,
+    grid_parameters: dict[str, str | float] | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """Run `generate_sw4_input` and parse the SW4 file it writes.
 
@@ -130,6 +169,11 @@ def render(
         The realisation's NZCVM terrain decay.
     topography_command : bool
         If False, drop the `topography` command from the SW4 commands.
+    origin_azimuth : np.ndarray | None
+        The sfile's ``[lon, lat, azimuth]``. Defaults to an sfile centred on
+        the domain, along its axes.
+    grid_parameters : dict[str, str | float] | None
+        Parameters to set on the realisation's `grid` command.
 
     Returns
     -------
@@ -138,21 +182,35 @@ def render(
     """
     realisation = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="test", version="1", defaults_version=defaults_version
+        name="test", version="2", defaults_version=defaults_version, crs=domain.crs
     ).write_to_realisation(realisation)
     DomainParameters(domain=domain, depth=depth_km, duration=10.0).write_to_realisation(
         realisation
     )
     nzcvm_settings = NZCVMSettings.read_from_defaults(defaults_version)
     dataclasses.replace(nzcvm_settings, decay=decay).write_to_realisation(realisation)
-    if not topography_command:
+    if not topography_command or grid_parameters:
         sw4_params = SW4Parameters.read_from_defaults(defaults_version)
-        sw4_params.commands = [
-            command for command in sw4_params.commands if command.name != "topography"
-        ]
+        if not topography_command:
+            sw4_params.commands = [
+                command
+                for command in sw4_params.commands
+                if command.name != "topography"
+            ]
+        for command in sw4_params.commands:
+            if command.name == "grid":
+                command.parameters |= grid_parameters or {}
         sw4_params.write_to_realisation(realisation)
     velocity_model = tmp_path / "model.sfile"
-    write_sfile(velocity_model, sfile_shape, 400.0, topography_height=topography_height)
+    write_sfile(
+        velocity_model,
+        sfile_shape,
+        400.0,
+        sfile_origin_azimuth(domain, sfile_shape, 400.0)
+        if origin_azimuth is None
+        else origin_azimuth,
+        topography_height=topography_height,
+    )
     output = tmp_path / "sw4.in"
     sw4_template.generate_sw4_input(
         realisation,
@@ -352,7 +410,7 @@ def test_zfp_key_is_not_an_image_timing_key() -> None:
         printcycle=10,
         nz_min=12,
         commands=[
-            SW4Command("grid", {"proj": "tmerc"}),
+            SW4Command("grid"),
             SW4Command("imagehdf5", {"mode": "hmax", "zfp-accuracy": 1.0e-4}),
             SW4Command(
                 "imagehdf5",
@@ -363,6 +421,7 @@ def test_zfp_key_is_not_an_image_timing_key() -> None:
 
     _, commands = sw4_template._build_sw4_commands(
         sw4_params,
+        sw4.grid_projection(source_crs.DEFAULT_CRS),
         x=1.0,
         y=1.0,
         z=1.0,
@@ -380,3 +439,71 @@ def test_zfp_key_is_not_an_image_timing_key() -> None:
         "imagehdf5 mode=hmax zfp-accuracy=0.0001 time=42.0",
         "imagehdf5 mode=velmag timeInterval=0.1 zfp-accuracy=0.0001",
     ]
+
+
+# The grid's map projection and the sfile's frame
+
+
+def test_grid_projection_comes_from_the_crs(
+    tmp_path: Path, domain: BoundingBox
+) -> None:
+    """The grid line starts with the NZTM projection the defaults used to hold."""
+    output = tmp_path / "sw4.in"
+    render(tmp_path, domain, 30.0)
+    (grid_line,) = [
+        line for line in output.read_text().splitlines() if line.startswith("grid ")
+    ]
+    assert grid_line.split()[1:6] == [
+        "proj=tmerc",
+        "ellps=GRS80",
+        "lon_p=173.0",
+        "lat_p=0.0",
+        "scale=0.9996",
+    ]
+
+
+def test_utm_realisation_gets_its_zone(tmp_path: Path) -> None:
+    """A realisation in UTM 19S grids SW4 in UTM 19S."""
+    utm = BoundingBox.from_centroid_bearing_extents(
+        np.array([-33.45, -70.67]),
+        35.0,
+        20.0,
+        20.0,
+        crs=source_crs.validate_crs("EPSG:32719"),
+    )
+    (grid,) = render(tmp_path, utm, 30.0)["grid"]
+    assert grid["proj"] == "tmerc"
+    assert grid["ellps"] == "WGS84"
+    assert float(grid["lon_p"]) == -69.0
+    assert float(grid["az"]) == pytest.approx(utm.bearing)
+
+
+def test_grid_projection_in_the_realisation_is_refused(
+    tmp_path: Path, domain: BoundingBox
+) -> None:
+    """A `grid` command that still sets its own projection is refused, rather
+    than one of the two silently winning."""
+    with pytest.raises(ValueError, match=r"\['lon_p', 'proj'\].*migrate"):
+        render(
+            tmp_path, domain, 30.0, grid_parameters={"proj": "tmerc", "lon_p": 170.0}
+        )
+
+
+def test_sfile_at_another_azimuth_is_refused(
+    tmp_path: Path, domain: BoundingBox
+) -> None:
+    """An sfile made at another grid bearing (as one made in another CRS, or
+    rotated by the great-circle bearing as before the CRS was stored, is) is
+    refused."""
+    origin_azimuth = sfile_origin_azimuth(domain, (121, 121), 400.0)
+    origin_azimuth[2] += 0.09
+    with pytest.raises(ValueError, match="grid azimuth"):
+        render(tmp_path, domain, 30.0, origin_azimuth=origin_azimuth)
+
+
+def test_sfile_placed_elsewhere_is_refused(tmp_path: Path, domain: BoundingBox) -> None:
+    """An sfile big enough but placed away from the domain is refused."""
+    origin_azimuth = sfile_origin_azimuth(domain, (121, 121), 400.0)
+    origin_azimuth[1] += 0.05  # about 5.6 km north
+    with pytest.raises(ValueError, match="outside the velocity model"):
+        render(tmp_path, domain, 30.0, origin_azimuth=origin_azimuth)

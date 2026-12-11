@@ -59,7 +59,7 @@ def generate(
     defaults_version = DEFAULTS_VERSIONS[format]
     realisation = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="test", version="1", defaults_version=defaults_version
+        name="test", version="2", defaults_version=defaults_version
     ).write_to_realisation(realisation)
     domain = BoundingBox.from_centroid_bearing_extents(
         centroid=np.array([-43.5, 172.5]), bearing=35.0, extent_x=20.0, extent_y=20.0
