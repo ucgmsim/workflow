@@ -67,6 +67,11 @@ dev = ["ruff>=0.16.5", "deptry", "ty>=0.0.75", "npdlint"]
 # zfpy arrives transitively via nzcvm. Drop once numcodecs parses versions properly.
 constraint-dependencies = ["zfpy!=1.0.1.post0"]
 
+[tool.uv.sources]
+# Unreleased CRS API (ucgmsim/source_modelling#215 and #216). Replace with a
+# minimum-version pin on the breaking release before merge.
+source-modelling = { git = "https://github.com/ucgmsim/source_modelling", branch = "i18n/213-module-crs" }
+
 [tool.ty.src]
 # Generated/dynamic schema definitions that ty cannot usefully analyse.
 exclude = ["workflow/schemas.py", ".claude"]
