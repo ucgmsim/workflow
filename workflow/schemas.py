@@ -25,7 +25,7 @@ from gm_models.constants import TectType
 from IM import im_calculation
 from site_calculation.backarc import BackarcModel
 from source_modelling import rupture_propagation, sources
-from workflow import crs
+from workflow import crs as realisation_crs
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 
@@ -1165,7 +1165,7 @@ REALISATION_METADATA_SCHEMA = Schema(
         Literal(
             "crs",
             description="The projected CRS of the realisation, in which its sources and domain are projected and its simulations gridded: an authority code such as EPSG:2193 (NZTM2000, for New Zealand), or WKT.",
-        ): And(str, Use(crs.parse_crs)),
+        ): And(str, Use(realisation_crs.parse_crs)),
         Optional(
             Literal(
                 "tag",

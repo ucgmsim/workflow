@@ -35,7 +35,8 @@ from rich.padding import Padding
 from rich.text import Text
 
 from qcore import cli
-from workflow import crs, realisations, sw4, utils
+from workflow import crs as realisation_crs
+from workflow import realisations, sw4, utils
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import Seeds
 from workflow.schemas import REALISATION_FORMAT_VERSION
@@ -745,10 +746,10 @@ def _migrate(
 
     try:
         result.changes.extend(_migrate_format(data))
-        realisation_crs = crs.parse_crs(data["metadata"]["crs"])
+        crs = realisation_crs.parse_crs(data["metadata"]["crs"])
     except (ValueError, KeyError, TypeError) as error:
         result.errors.append(f"Error in metadata: {error}")
-        realisation_crs = None
+        crs = None
 
     old_version = metadata.get("defaults_version")
     new_defaults = _default_sections(defaults_version)
@@ -762,9 +763,7 @@ def _migrate(
         if key in new_defaults:
             result.changes.extend(_fill_section(key, data, new_defaults[key], prompter))
         if key in data:
-            changes, errors = _validate_section(
-                config, data[key], prompter, realisation_crs
-            )
+            changes, errors = _validate_section(config, data[key], prompter, crs)
             result.changes.extend(changes)
             result.errors.extend(errors)
 

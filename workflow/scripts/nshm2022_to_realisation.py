@@ -50,7 +50,8 @@ from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import magnitude_scaling, moment, rupture_propagation, sources
 from source_modelling.sources import Fault
-from workflow import crs, realisations
+from workflow import crs as realisation_crs
+from workflow import realisations
 from workflow.defaults import DefaultsVersion
 from workflow.log_utils import log_call
 from workflow.realisations import (
@@ -347,7 +348,7 @@ def generate_realisation(
         version=REALISATION_FORMAT_VERSION,
         tag="nshm",
         defaults_version=defaults_version,
-        crs=crs.DEFAULT_CRS,
+        crs=realisation_crs.DEFAULT_CRS,
     )
 
     realisation_ffp.parent.mkdir(parents=True, exist_ok=True)
@@ -375,7 +376,9 @@ def generate_realisation(
     source_config = SourceConfig(dict(faults))
     # The NSHM 2022 is in New Zealand; this also catches faults the database
     # placed in another CRS or axis order.
-    crs.check_sources(metadata.crs, source_config.source_geometries.values())
+    realisation_crs.check_sources(
+        metadata.crs, source_config.source_geometries.values()
+    )
 
     rakes = {
         fault_name: fault_info.rake for fault_name, fault_info in faults_info.items()
