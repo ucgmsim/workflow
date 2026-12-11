@@ -553,10 +553,12 @@ def generate_sw4_input(
             "`create-nzvm-input`, which pads the model to cover the padded SW4 "
             "grid."
         )
+    # A CRS SW4 cannot grid in is reported as that, before the sfile's frame in
+    # that CRS is judged.
+    projection = _grid_projection(sw4_params, padded_domain)
     _check_velocity_model_frame(
         padded_domain, sfile_origin, azimuth, (sfile_x, sfile_y)
     )
-    projection = _grid_projection(sw4_params, padded_domain)
 
     logger.info(
         "SW4 supergrid geometry",

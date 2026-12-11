@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyproj
 import pytest
 from nzcvm.config.grids.terrain import Decay, SleveDecay
 
@@ -37,6 +38,7 @@ def generate(
     format: GridFormat,
     decay: Decay | None = None,
     topo_type: str | None = None,
+    domain: BoundingBox | None = None,
 ) -> dict[str, Any]:
     """Run `generate_template` and return the grid it writes.
 
@@ -50,6 +52,9 @@ def generate(
         The realisation's NZCVM terrain decay.
     topo_type : str | None
         The velocity model's topography type, or None for the default.
+    domain : BoundingBox | None
+        The realisation's domain, in the realisation's CRS. Defaults to a 20 km
+        square at Christchurch in EPSG:2193.
 
     Returns
     -------
@@ -58,12 +63,16 @@ def generate(
     """
     defaults_version = DEFAULTS_VERSIONS[format]
     realisation = tmp_path / "realisation.json"
+    if domain is None:
+        domain = BoundingBox.from_centroid_bearing_extents(
+            centroid=np.array([-43.5, 172.5]),
+            bearing=35.0,
+            extent_x=20.0,
+            extent_y=20.0,
+        )
     RealisationMetadata(
-        name="test", version="2", defaults_version=defaults_version
+        name="test", version="2", defaults_version=defaults_version, crs=domain.crs
     ).write_to_realisation(realisation)
-    domain = BoundingBox.from_centroid_bearing_extents(
-        centroid=np.array([-43.5, 172.5]), bearing=35.0, extent_x=20.0, extent_y=20.0
-    )
     DomainParameters(domain=domain, depth=30.0, duration=10.0).write_to_realisation(
         realisation
     )
@@ -110,3 +119,29 @@ def test_emod3d_grid_maps_the_topography_type(
 def test_emod3d_grid_rejects_a_topography_type_nzcvm_lacks(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="BULLDOZED"):
         generate(tmp_path, GridFormat.EMOD3D, topo_type="BULLDOZED")
+
+
+@pytest.mark.parametrize(
+    ("crs", "match"),
+    [
+        # Lambert conformal conic: not a projection the grid command is given.
+        ("EPSG:2154", "Lambert Conic Conformal"),
+        # Transverse Mercator on PSAD56, a datum shift SW4 does not apply.
+        ("EPSG:24879", "places the domain up to"),
+    ],
+)
+def test_sw4_grid_refuses_a_crs_sw4_cannot_grid_in(
+    tmp_path: Path, crs: str, match: str
+) -> None:
+    """The CRS is refused before the velocity model is built, not after."""
+    crs = pyproj.CRS(crs)
+    area = crs.area_of_use
+    domain = BoundingBox.from_centroid_bearing_extents(
+        centroid=np.array([(area.south + area.north) / 2, (area.west + area.east) / 2]),
+        bearing=35.0,
+        extent_x=20.0,
+        extent_y=20.0,
+        crs=crs,
+    )
+    with pytest.raises(ValueError, match=match):
+        generate(tmp_path, GridFormat.SW4, domain=domain)

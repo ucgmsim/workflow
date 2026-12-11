@@ -105,7 +105,14 @@ def _sw4_grid(
 
     The model is deliberately larger than the domain. `create-sw4-input` pads the
     SW4 grid by one supergrid sponge width on every face, so the model has to be
-    padded by at least as much or SW4 queries outside the sfile."""
+    padded by at least as much or SW4 queries outside the sfile.
+
+    Raises
+    ------
+    ValueError
+        If SW4 cannot grid in the realisation's CRS (see
+        `workflow.sw4.grid_projection` and `workflow.sw4.check_grid_projection`).
+    """
     domain = domain_parameters.domain
     domain_refinements = refinements.refinements_for_depth(
         domain_parameters.depth + SW4_DEPTH_OFFSET_KM
@@ -125,6 +132,11 @@ def _sw4_grid(
 
     padding_km = model_padding / 1000.0
     domain = domain.pad(pad_x=(padding_km, padding_km), pad_y=(padding_km, padding_km))
+    # `create-sw4-input` makes the same check, but only once the velocity model
+    # has been built, which is the expensive stage.
+    sw4.check_grid_projection(
+        domain.crs, sw4.grid_projection(domain.crs), domain.corners
+    )
 
     origin_lat, origin_lon = domain.origin
     return SW4GridConfig(
