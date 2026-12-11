@@ -31,6 +31,11 @@ DEFAULT_CRS = source_crs.DEFAULT_CRS
 WGS84 = pyproj.CRS.from_epsg(4326)
 """pyproj.CRS: WGS84, the CRS of every latitude and longitude in a realisation."""
 
+# `check_coverage` and its tolerances repeat `rupture_generator.geometry.crs`
+# rather than import it. Every stage imports this module through
+# `workflow.realisations`, and importing `rupture_generator` (its sampling
+# kernels) takes `import workflow.realisations` from 1.1 s to 1.5 s.
+# `tests/test_crs.py` holds the two tolerances equal.
 AREA_MARGIN_DEG = 3.0
 """How far past its area of use, in degrees, a CRS may still place a point.
 
