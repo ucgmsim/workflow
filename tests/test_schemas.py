@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from schema import Schema, SchemaError
 
-from workflow import defaults, realisations, schemas
+from workflow import crs, defaults, realisations, schemas
 
 
 def _point_source(dip: float) -> dict:
@@ -19,7 +19,7 @@ def _point_source(dip: float) -> dict:
 
 @pytest.mark.parametrize("dip", [0, 90])
 def test_point_schema_accepts_valid_dip(dip: float) -> None:
-    point = schemas.POINT_SCHEMA.validate(_point_source(dip))
+    point = schemas.POINT_SCHEMA.validate(_point_source(dip))(crs=crs.DEFAULT_CRS)
     assert point.dip == dip
 
 
@@ -108,7 +108,7 @@ def test_point_schema_accepts_inclusive_bearings(strike: float, dip_dir: float) 
     """Bearings of exactly 0 and 360 degrees are valid."""
     point = schemas.POINT_SCHEMA.validate(
         _point_source(45) | {"strike": strike, "dip_dir": dip_dir}
-    )
+    )(crs=crs.DEFAULT_CRS)
     assert point.strike == strike
     assert point.dip_dir == dip_dir
 
