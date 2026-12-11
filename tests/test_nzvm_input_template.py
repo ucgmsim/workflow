@@ -122,26 +122,24 @@ def test_emod3d_grid_rejects_a_topography_type_nzcvm_lacks(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    ("crs", "match"),
+    ("code", "centroid", "match"),
     [
         # Lambert conformal conic: not a projection the grid command is given.
-        ("EPSG:2154", "Lambert Conic Conformal"),
+        ("EPSG:2154", (46.5, 2.5), "Lambert Conic Conformal"),
         # Transverse Mercator on PSAD56, a datum shift SW4 does not apply.
-        ("EPSG:24879", "places the domain up to"),
+        ("EPSG:24879", (-33.45, -70.67), "places the domain up to"),
     ],
 )
 def test_sw4_grid_refuses_a_crs_sw4_cannot_grid_in(
-    tmp_path: Path, crs: str, match: str
+    tmp_path: Path, code: str, centroid: tuple[float, float], match: str
 ) -> None:
     """The CRS is refused before the velocity model is built, not after."""
-    crs = pyproj.CRS(crs)
-    area = crs.area_of_use
     domain = BoundingBox.from_centroid_bearing_extents(
-        centroid=np.array([(area.south + area.north) / 2, (area.west + area.east) / 2]),
+        centroid=np.array(centroid),
         bearing=35.0,
         extent_x=20.0,
         extent_y=20.0,
-        crs=crs,
+        crs=pyproj.CRS(code),
     )
     with pytest.raises(ValueError, match=match):
         generate(tmp_path, GridFormat.SW4, domain=domain)
