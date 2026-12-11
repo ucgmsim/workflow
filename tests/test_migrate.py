@@ -690,3 +690,14 @@ def test_unknown_format_version_is_an_error(tmp_path: Path) -> None:
     path = write(tmp_path / "realisation.json", data)
     result = run_migrate(Answers(), path)
     assert any("Unknown realisation format version '99'" in e for e in result.errors)
+
+
+def test_format_1_with_a_malformed_sw4_command_is_reported(tmp_path: Path) -> None:
+    """A command that is not a dictionary is the schema check's error to report,
+    not a crash in the format migration."""
+    data = format_1_realisation()
+    data["sw4"]["commands"].append("grid")
+    path = write(tmp_path / "realisation.json", data)
+    result = run_migrate(Answers(), path)
+    assert any("sw4" in error for error in result.errors)
+    assert result.migrated["metadata"]["crs"] == "EPSG:2193"

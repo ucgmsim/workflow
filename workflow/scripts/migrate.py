@@ -697,8 +697,11 @@ def _migrate_format(data: dict[str, Any]) -> list[str]:
         changes.append(f"metadata: added crs {_FORMAT_1_CRS}")
     commands = data.get("sw4", {}).get("commands", [])
     for command in commands if isinstance(commands, list) else []:
-        parameters = command.get("parameters") if isinstance(command, dict) else None
-        if command.get("name") != "grid" or not isinstance(parameters, dict):
+        # A malformed command is left for the schema check to report.
+        if not isinstance(command, dict) or command.get("name") != "grid":
+            continue
+        parameters = command.get("parameters")
+        if not isinstance(parameters, dict):
             continue
         removed = {
             key: parameters.pop(key)
