@@ -28,7 +28,7 @@ OWN_DEN = 2.1
 
 def _write_realisation(realisation_ffp: Path) -> None:
     RealisationMetadata(
-        name="Test_REL01", version="1", defaults_version=DEFAULTS_VERSION
+        name="Test_REL01", version="2", defaults_version=DEFAULTS_VERSION
     ).write_to_realisation(realisation_ffp)
     Magnitudes(magnitudes={"fault": MAGNITUDE}).write_to_realisation(realisation_ffp)
 
@@ -94,7 +94,7 @@ def test_negative_depth_exits_cleanly(tmp_path: Path) -> None:
     """A negative SRF depth is reported with typer.Exit(1), not a KeyError."""
     realisation_ffp = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="Test_REL01", version="1", defaults_version=DefaultsVersion.v24_2_2_1
+        name="Test_REL01", version="2", defaults_version=DefaultsVersion.v24_2_2_1
     ).write_to_realisation(realisation_ffp)
 
     with pytest.raises(typer.Exit) as exc_info:

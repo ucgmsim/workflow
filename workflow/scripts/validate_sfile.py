@@ -22,9 +22,11 @@ Recording is separate from reporting. Checks are generators over a parsed
 `Sfile` and never print; `log_report` is the only thing that writes output, and
 `Report.counts` tallies the four severities.
 
-Boundaries are reported in NZTM2000. The sfile origin and azimuth define a
-local grid, and the projection's false-origin offsets cancel over the
-forward/inverse round trip, so these corners agree with the writer's.
+Boundaries are reported in the CRS the sfile was made in (`--crs`, EPSG:2193,
+NZTM2000, by default: the realisation's `metadata.crs`). The sfile does not
+record its CRS. The sfile origin and azimuth define a local grid, and the
+projection's false-origin offsets cancel over the forward/inverse round trip,
+so these corners agree with the writer's.
 
 Inputs
 ------
@@ -60,9 +62,12 @@ from typing import Annotated, Any, NamedTuple, Protocol, Self
 import h5py
 import numpy as np
 import numpy.typing as npt
+import pyproj
 import typer
 
-from qcore import cli, coordinates
+from qcore import cli
+from source_modelling import crs as source_crs
+from workflow import crs as realisation_crs
 from workflow import log_utils
 
 app = typer.Typer()
@@ -445,6 +450,10 @@ class Sfile:
     grids: dict[str, MaterialGrid]
     """Material grids, in refinement order."""
 
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS
+    """The projected CRS the sfile's grid was made in, which the file does not
+    record. The boundaries are reported in it."""
+
     @cached_property
     def interface_arrays(self) -> dict[str, npt.NDArray[np.float64]]:
         """Mapping of interface arrays.
@@ -541,7 +550,12 @@ class Sfile:
         return self.origin
 
 
-def read_sfile(path: Path, handle: h5py.File, chunk_rows: int) -> Sfile:
+def read_sfile(
+    path: Path,
+    handle: h5py.File,
+    chunk_rows: int,
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS,
+) -> Sfile:
     """Parse an open sfile into the model the checks run against.
 
     Parameters
@@ -552,6 +566,8 @@ def read_sfile(path: Path, handle: h5py.File, chunk_rows: int) -> Sfile:
         The open sfile.
     chunk_rows : int
         Number of `i` rows to read at a time when scanning material datasets.
+    crs : pyproj.CRS, default EPSG:2193
+        The projected CRS the sfile's grid was made in.
 
     Returns
     -------
@@ -596,6 +612,7 @@ def read_sfile(path: Path, handle: h5py.File, chunk_rows: int) -> Sfile:
         },
         interfaces=interfaces,
         grids=grids,
+        crs=crs,
     )
 
 
@@ -1236,18 +1253,18 @@ def describe_boundaries(model: Sfile) -> Iterator[Finding]:
             interface=name,
         )
 
-    yield from _describe_corners(lon, lat, azimuth, extent.x, extent.y)
+    yield from _describe_corners(lon, lat, azimuth, extent.x, extent.y, model.crs)
 
 
 def _describe_corners(
-    lon: float, lat: float, azimuth: float, x_m: float, y_m: float
+    lon: float, lat: float, azimuth: float, x_m: float, y_m: float, crs: pyproj.CRS
 ) -> Iterator[Finding]:
     # Both projections are guarded: the origin may be off the globe, and a
     # non-finite azimuth or extent puts the corners there even when the origin
     # itself projects, which is a finding rather than a crash.
     """Report the geographic position of the model's four corners."""
     try:
-        northing, easting = coordinates.wgs_depth_to_nztm(np.array([lat, lon]))
+        easting, northing = source_crs.wgs_depth_to_projected(np.array([lat, lon]), crs)
         # SW4 azimuth is the clockwise angle from north to the x-axis, so the x
         # unit vector in (east, north) is (sin, cos) and y's is (cos, -sin).
         sin_azimuth = np.sin(np.radians(azimuth))
@@ -1255,7 +1272,9 @@ def _describe_corners(
         offsets = np.array([(0.0, 0.0), (x_m, 0.0), (0.0, y_m), (x_m, y_m)])
         eastings = easting + offsets[:, 0] * sin_azimuth + offsets[:, 1] * cos_azimuth
         northings = northing + offsets[:, 0] * cos_azimuth - offsets[:, 1] * sin_azimuth
-        corners = coordinates.nztm_to_wgs_depth(np.column_stack([northings, eastings]))
+        corners = source_crs.projected_to_wgs_depth(
+            np.column_stack([eastings, northings]), crs
+        )
     except ValueError as exc:
         yield Finding.skip(
             f"cannot place the model corners geographically: {exc}", lon=lon, lat=lat
@@ -1390,7 +1409,12 @@ def log_report(report: Report, verbose: bool) -> None:
 
 
 @log_utils.log_call()
-def validate_path(sfile: Path, chunk_rows: int, verbose: bool) -> bool:
+def validate_path(
+    sfile: Path,
+    chunk_rows: int,
+    verbose: bool,
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS,
+) -> bool:
     """Validate one sfile and write its report.
 
     Parameters
@@ -1401,6 +1425,8 @@ def validate_path(sfile: Path, chunk_rows: int, verbose: bool) -> bool:
         Number of `i` rows to read at a time when scanning material datasets.
     verbose : bool
         Whether to report measurements as well as problems.
+    crs : pyproj.CRS, default EPSG:2193
+        The projected CRS the sfile's grid was made in.
 
     Returns
     -------
@@ -1409,7 +1435,7 @@ def validate_path(sfile: Path, chunk_rows: int, verbose: bool) -> bool:
     """
     try:
         with h5py.File(sfile, "r") as handle:
-            report = validate(read_sfile(sfile, handle, chunk_rows))
+            report = validate(read_sfile(sfile, handle, chunk_rows, crs))
     except (OSError, KeyError, ValueError) as exc:
         report = Report(
             (Finding(Severity.ERROR, f"cannot read sfile: {exc}", {}, "read_sfile"),)
@@ -1424,6 +1450,7 @@ def validate_sfile(
     sfile: Annotated[Path, typer.Argument(exists=True, readable=True, dir_okay=False)],
     chunk_rows: Annotated[int, typer.Option(min=1)] = 20,
     verbose: bool = True,
+    crs: str = "EPSG:2193",
 ) -> None:
     """Check an SW4 sfile for issues, exiting non-zero if any are errors.
 
@@ -1436,6 +1463,9 @@ def validate_sfile(
         which do not fit in memory.
     verbose : bool
         Report measurements as well as problems.
+    crs : str
+        The projected CRS the sfile was made in (the realisation's
+        `metadata.crs`), in which the boundaries are reported.
 
     Raises
     ------
@@ -1444,5 +1474,5 @@ def validate_sfile(
     """
     # Raised outside the logged call: a model that fails validation is an
     # expected outcome, not an exception worth a logged traceback.
-    if validate_path(sfile, chunk_rows, verbose):
+    if validate_path(sfile, chunk_rows, verbose, realisation_crs.parse_crs(crs)):
         raise typer.Exit(code=1)

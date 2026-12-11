@@ -5,7 +5,7 @@ import dataclasses
 import numpy as np
 import xarray as xr
 
-from qcore import coordinates
+from source_modelling import crs as source_crs
 from source_modelling import sources
 from workflow.realisations import RupturePropagationConfig, SourceConfig
 
@@ -93,6 +93,11 @@ def calculate_distances(
     latitude = stations.latitude.values
     longitude = stations.longitude.values
     station_locations = np.stack((latitude, longitude), axis=-1)
+    # Distances to the hypocentre and epicentre are straight lines in the
+    # sources' CRS, the realisation's, like the distances to the sources.
+    crs = source_crs.check_same_crs(*source_geometries.source_geometries.values())
+    projected_stations = source_crs.wgs_depth_to_projected(station_locations, crs)
+    projected_hypocentre = source_crs.wgs_depth_to_projected(hypocentre, crs)
 
     # TODO: Cannot use the vectorised form of rjb and rrup just yet because
     # source modelling lacks the vectorised calculations on the Point class.
@@ -126,20 +131,16 @@ def calculate_distances(
     )
 
     hyp = xr.DataArray(
-        coordinates.distance_between_wgs_depth_coordinates(
-            np.c_[station_locations, np.zeros_like(latitude)],
-            hypocentre,
+        np.linalg.norm(
+            np.c_[projected_stations, np.zeros_like(latitude)] - projected_hypocentre,
+            axis=1,
         )
         / 1000,
         dims=["station"],
         coords={"station": stations.station},
     )
     epi = xr.DataArray(
-        coordinates.distance_between_wgs_depth_coordinates(
-            station_locations,
-            hypocentre[:2],
-        )
-        / 1000,
+        np.linalg.norm(projected_stations - projected_hypocentre[:2], axis=1) / 1000,
         dims=["station"],
         coords={"station": stations.station},
     )

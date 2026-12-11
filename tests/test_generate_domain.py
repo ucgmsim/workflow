@@ -13,6 +13,7 @@ from hypothesis import strategies as st
 from source_modelling import magnitude_scaling, sources
 from workflow import defaults
 from workflow.bounding_box import BoundingBox
+from workflow.crs import DEFAULT_CRS
 from workflow.realisations import (
     Magnitudes,
     Rakes,
@@ -84,7 +85,7 @@ def test_estimate_domain_contains_fault_geometry() -> None:
     fault_coords = [(100000, 100000), (110000, 100000)]
     fault_geom = shapely.LineString(fault_coords)
 
-    mock_fault = SimpleNamespace(geometry=fault_geom)
+    mock_fault = SimpleNamespace(geometry=fault_geom, crs=DEFAULT_CRS)
     source_config = SimpleNamespace(source_geometries={"fault_a": mock_fault})
 
     rrups = {"fault_a": 5000.0}
@@ -144,8 +145,11 @@ def test_estimate_r_surface_rejects_rupture_deeper_than_rrup() -> None:
 
 def test_generate_domain() -> None:
     """Basic E2E test to check that domain generation works without crashing or producing a silly domain."""
-    source = sources.Point(
-        np.array([-43.0, -172.0, 10000.0]),
+    # Inland Canterbury. This was `sources.Point(np.array([-43.0, -172.0, ...]))`,
+    # projected coordinates 172 m west of NZTM's false origin, far outside New
+    # Zealand, which the CRS's coverage check now refuses.
+    source = sources.Point.from_lat_lon_depth(
+        np.array([-43.0, 172.0, 10000.0]),
         length_m=1000,
         width_m=1000,
         strike=90.0,
@@ -197,10 +201,13 @@ def test_sw4_domains_keep_sources_out_of_the_sponge(
     """A domain with sources inside the SW4 supergrid sponge is never written."""
     realisation = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="test", version="1", defaults_version=defaults_version
+        name="test", version="2", defaults_version=defaults_version
     ).write_to_realisation(realisation)
-    source = sources.Point(
-        np.array([-43.0, -172.0, 10000.0]),
+    # Inland Canterbury. This was `sources.Point(np.array([-43.0, -172.0, ...]))`,
+    # projected coordinates 172 m west of NZTM's false origin, far outside New
+    # Zealand, which the CRS's coverage check now refuses.
+    source = sources.Point.from_lat_lon_depth(
+        np.array([-43.0, 172.0, 10000.0]),
         length_m=1000,
         width_m=1000,
         strike=90.0,

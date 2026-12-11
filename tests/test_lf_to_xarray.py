@@ -174,7 +174,7 @@ def test_an_event_time_stamps_the_time_axis(tmp_path: Path) -> None:
     realisation = tmp_path / "realisation.json"
     RealisationMetadata(
         name="Darfield",
-        version="1",
+        version="2",
         defaults_version=DefaultsVersion.v24_2_2_1,
         event_time=event_time,
     ).write_to_realisation(realisation)

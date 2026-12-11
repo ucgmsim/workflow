@@ -66,7 +66,7 @@ def test_site_parameters_reach_im_calc(tmp_path: Path) -> None:
     """im-calc reads back the site parameters bb-sim copies from the site table."""
     realisation = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="Test_REL01", version="1", defaults_version=DefaultsVersion.v24_2_2_1
+        name="Test_REL01", version="2", defaults_version=DefaultsVersion.v24_2_2_1
     ).write_to_realisation(realisation)
     sites_ffp = tmp_path / "stations.parquet"
     sites.write_sites(site_table(), sites_ffp)
@@ -108,7 +108,7 @@ def test_an_event_time_stamps_the_broadband_time_axis(tmp_path: Path) -> None:
         realisation = directory / "realisation.json"
         RealisationMetadata(
             name="Test_REL01",
-            version="1",
+            version="2",
             defaults_version=DefaultsVersion.v24_2_2_1,
             event_time=metadata_event_time,
         ).write_to_realisation(realisation)
@@ -391,7 +391,7 @@ def test_bb_sim_attenuates_backarc_stations(
         dip=45.0,
         length=40.0,
         width=20.0,
-        strike_nztm=30.0,
+        strike_grid=30.0,
     )
     source_config = SourceConfig(source_geometries={"plane": plane})
     rupture_propagation = RupturePropagationConfig(
@@ -426,7 +426,7 @@ def test_bb_sim_attenuates_backarc_stations(
         for section in (
             RealisationMetadata(
                 name="Test_REL01",
-                version="1",
+                version="2",
                 defaults_version=DefaultsVersion.v24_2_2_1,
             ),
             source_config,

@@ -17,13 +17,13 @@ import shapely
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 from nzcvm.models.surface import Surface
 
-from qcore import coordinates
 from rupture_generator import cli
 from rupture_generator import config as rupture_config
 from rupture_generator.formats import fields
 from rupture_generator.geometry import geometry_from_geojson
 from rupture_generator.rupture.generator import first_arrival, generate
 from rupture_generator.rupture.source import magnitude_from_moment
+from source_modelling import crs as source_crs
 from source_modelling import sources, srf
 from source_modelling.magnitude_scaling import BoldM
 from workflow import defaults, velocity_model
@@ -84,9 +84,9 @@ def test_section_rebuilds_the_realisation_corners(fault: sources.Fault) -> None:
     # each plane here turns the dip direction into a bearing at its own start and the
     # generator hangs them all from the first plane's.
     for row, expected, atol_m in zip(nodes, (trace, bottom), (1e-3, 10.0)):
-        # bounds are (northing, easting, depth) in metres.
-        np.testing.assert_allclose(row[:, 0] * 1000.0, expected[:, 1], atol=atol_m)
-        np.testing.assert_allclose(row[:, 1] * 1000.0, expected[:, 0], atol=atol_m)
+        # bounds are (easting, northing, depth) in metres.
+        np.testing.assert_allclose(row[:, 0] * 1000.0, expected[:, 0], atol=atol_m)
+        np.testing.assert_allclose(row[:, 1] * 1000.0, expected[:, 1], atol=atol_m)
         np.testing.assert_allclose(row[:, 2] * 1000.0, expected[:, 2], atol=1e-3)
 
 
@@ -134,7 +134,7 @@ def _write_realisation(
     tree: dict[str, str | None],
 ) -> None:
     RealisationMetadata(
-        name="test", version="1", tag="test", defaults_version=VERSION
+        name="test", version="2", tag="test", defaults_version=VERSION
     ).write_to_realisation(path)
     SourceConfig(source_geometries=faults).write_to_realisation(path)
     RupturePropagationConfig(
@@ -196,11 +196,14 @@ def test_generated_rupture_matches_realisation(tmp_path: Path, initial: str) -> 
     segment = drawn[initial]
     centres = segment.geometry.centres
     first = np.unravel_index(np.argmin(segment.onset_s), segment.onset_s.shape)
-    hypocentre = coordinates.wgs_depth_to_nztm(
-        faults[initial].fault_coordinates_to_wgs_depth_coordinates(np.array([0.3, 0.6]))
+    hypocentre = source_crs.wgs_depth_to_projected(
+        faults[initial].fault_coordinates_to_wgs_depth_coordinates(
+            np.array([0.3, 0.6])
+        ),
+        faults[initial].crs,
     )
     east, north, depth = centres[first] * 1000.0
-    assert np.hypot(east - hypocentre[1], north - hypocentre[0]) < 1000.0
+    assert np.hypot(east - hypocentre[0], north - hypocentre[1]) < 1000.0
     assert depth == pytest.approx(hypocentre[2], abs=1000.0)
 
 
@@ -226,7 +229,9 @@ def test_point_source_is_drawn_on_its_patch(dip: float) -> None:
     assert plane.dip == pytest.approx(dip)
     assert plane.top_m == pytest.approx(point.top_m)
     np.testing.assert_allclose(
-        coordinates.wgs_depth_to_nztm(plane.centroid), point.bounds, atol=1.0
+        source_crs.wgs_depth_to_projected(plane.centroid, plane.crs),
+        point.bounds,
+        atol=1.0,
     )
 
 
@@ -454,7 +459,7 @@ def test_chosen_propagation_round_trips(tmp_path: Path) -> None:
     """A non-default propagation is written to the realisation and read back."""
     realisation_ffp = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="test", version="1", tag="test", defaults_version=VERSION
+        name="test", version="2", tag="test", defaults_version=VERSION
     ).write_to_realisation(realisation_ffp)
     defaults_ = RuptureGenerationConfig.read_from_defaults(VERSION)
     chosen = dataclasses.replace(
@@ -542,7 +547,7 @@ def test_reference_reach_starts_children_whatever_the_jump_stream(
 
 def test_medium_converts_units_and_reads_once() -> None:
     """Shear speed and density at the same positions cost one query, in km/s and
-    g/cm^3, with positions passed on as NZTM metres."""
+    g/cm^3, with positions passed on as metres in the realisation's CRS."""
     calls = []
 
     def query(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> dict[str, np.ndarray]:
@@ -581,8 +586,9 @@ def test_fields_carry_the_velocity_model_and_each_source(
     assert fields_ffp.with_suffix(".toml").exists()
 
     points = fields.read_points(fields_ffp)
-    northing, easting, depth = coordinates.wgs_depth_to_nztm(
-        np.c_[points.lat_deg, points.lon_deg, points.depth_km * 1000.0]
+    easting, northing, depth = source_crs.wgs_depth_to_projected(
+        np.c_[points.lat_deg, points.lon_deg, points.depth_km * 1000.0],
+        source_crs.DEFAULT_CRS,
     ).T
     # SW4 hangs the SRF's depths from the topography, so the rock is read at the
     # ground's elevation (positive down) plus each point's depth.
@@ -592,6 +598,7 @@ def test_fields_carry_the_velocity_model_and_each_source(
     assert np.median(ground) < -50.0  # inland and above sea level, so it matters
     expected = velocity_model.point_query(
         nzcvm_settings,
+        source_crs.DEFAULT_CRS,
         shapely.MultiPoint(np.c_[easting, northing]).convex_hull.buffer(1000.0),
         exclude=(BackusAveragedLayerConfig,),
     )(easting, northing, ground + depth)

@@ -38,7 +38,8 @@ import requests
 import shapely
 import typer
 
-from qcore import cli, coordinates
+from qcore import cli
+from source_modelling import crs as source_crs
 from workflow import utils
 
 app = typer.Typer()
@@ -79,13 +80,14 @@ def gcmt_auto_simulate(
         and shapely.distance(
             nz_polygon,
             shapely.Point(
-                coordinates.wgs_depth_to_nztm(
+                source_crs.wgs_depth_to_projected(
                     np.array(
                         [
                             solution["location"]["latitude"],
                             solution["location"]["longitude"],
                         ]
-                    )
+                    ),
+                    utils.NZ_OUTLINE_CRS,
                 )
             ),
         )

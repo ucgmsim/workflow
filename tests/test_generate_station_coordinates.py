@@ -25,7 +25,7 @@ def realisation(tmp_path: Path) -> Path:
     """
     realisation = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="Test_REL01", version="1", defaults_version=DefaultsVersion.v24_2_2_1
+        name="Test_REL01", version="2", defaults_version=DefaultsVersion.v24_2_2_1
     ).write_to_realisation(realisation)
     DomainParameters(
         domain=BoundingBox.from_centroid_bearing_extents(

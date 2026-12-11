@@ -54,7 +54,7 @@ def inputs(tmp_path: Path) -> Inputs:
     """
     realisation = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="Test_REL01", version="1", defaults_version=DEFAULTS_VERSION
+        name="Test_REL01", version="2", defaults_version=DEFAULTS_VERSION
     ).write_to_realisation(realisation)
     DomainParameters(
         domain=BoundingBox.from_centroid_bearing_extents(

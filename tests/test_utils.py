@@ -9,7 +9,7 @@ import shapely
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
-from qcore import coordinates
+from source_modelling import crs as source_crs
 from workflow import utils
 
 
@@ -63,8 +63,10 @@ def test_raises_when_no_cpu_info() -> None:
 def test_get_nz_outline_polygon_real_coastline(
     lat: float, lon: float, on_land: bool
 ) -> None:
-    """The outline is in qcore's NZTM (northing, easting) frame and covers NZ."""
-    point = shapely.Point(coordinates.wgs_depth_to_nztm(np.array([lat, lon])))
+    """The outline is EPSG:2193 (easting, northing) and covers NZ."""
+    point = shapely.Point(
+        source_crs.wgs_depth_to_projected(np.array([lat, lon]), utils.NZ_OUTLINE_CRS)
+    )
     assert shapely.contains(utils.get_nz_outline_polygon(), point) == on_land
 
 
@@ -75,8 +77,8 @@ def make_square(x: float, y: float, size: float) -> shapely.Polygon:
     )
 
 
-def test_get_nz_outline_polygon_swaps_to_northing_easting() -> None:
-    """region_geo returns (easting, northing); the outline is (northing, easting)."""
+def test_get_nz_outline_polygon_keeps_easting_northing() -> None:
+    """region_geo returns EPSG:2193 (easting, northing); the outline keeps it."""
     easting, northing = 1567688, 5180826
     island = make_square(easting, northing, 1000)
     other = make_square(easting + 5000, northing, 2000)
@@ -84,7 +86,7 @@ def test_get_nz_outline_polygon_swaps_to_northing_easting() -> None:
     with patch("region_geo.get_coastline", return_value=coast) as get_coastline:
         result = utils.get_nz_outline_polygon()
     get_coastline.assert_called_once_with(bbox=utils.NZ_MAINLAND_BBOX, crs="EPSG:2193")
-    expected = shapely.transform(shapely.union(island, other), lambda c: c[:, ::-1])
+    expected = shapely.union(island, other)
     assert shapely.area(shapely.symmetric_difference(result, expected)) < 1e-6
 
 
@@ -227,7 +229,6 @@ def test_get_nz_outline_polygon_simplify_tolerance_is_100m(bumped_island: str) -
         shapely.Polygon(south.coords).simplify(100),
         shapely.Polygon(north.coords).simplify(100),
     )
-    expected = shapely.transform(expected, lambda c: c[:, ::-1])
     # The bump alone covers 0.5 * width * 100.5 m^2 (>= 500,000 m^2).
     assert shapely.area(shapely.symmetric_difference(result, expected)) < 10
     assert shapely.area(result) == pytest.approx(shapely.area(expected), abs=10)
