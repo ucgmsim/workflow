@@ -39,15 +39,16 @@ def test_creates_missing_realisation_directory(
 
 
 _X0, _Y0 = 1_570_000.0, 5_180_000.0
-_TRACE = np.array([[_Y0, _X0], [_Y0 + 10_000, _X0]])
+# A 10 km grid-north trace, (easting, northing) in EPSG:2193.
+_TRACE = np.array([[_X0, _Y0], [_X0, _Y0 + 10_000]])
 
 
 def _vertical_fault() -> Fault:
-    return Fault([Plane.from_nztm_trace(_TRACE, 0, 15_000, 90, dip_dir_nztm=0)])
+    return Fault([Plane.from_projected_trace(_TRACE, 0, 15_000, 90, dip_dir_grid=0)])
 
 
 def _dipping_fault() -> Fault:
-    return Fault([Plane.from_nztm_trace(_TRACE, 0, 15_000, 60, dip_dir_nztm=90)])
+    return Fault([Plane.from_projected_trace(_TRACE, 0, 15_000, 60, dip_dir_grid=90)])
 
 
 def test_find_hypocentre_on_vertical_fault_with_dhypo() -> None:
@@ -73,8 +74,8 @@ def test_find_hypocentre_skips_vertical_fault_not_containing_point() -> None:
     """A vertical fault the point is not on does not trigger the depth error."""
     other = Fault(
         [
-            Plane.from_nztm_trace(
-                _TRACE + np.array([0.0, 50_000.0]), 0, 15_000, 90, dip_dir_nztm=0
+            Plane.from_projected_trace(
+                _TRACE + np.array([50_000.0, 0.0]), 0, 15_000, 90, dip_dir_grid=0
             )
         ]
     )
