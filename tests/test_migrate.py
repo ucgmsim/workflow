@@ -5,13 +5,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pyproj
 import pytest
 import schema
 from rich.console import RenderableType
 from typer.testing import CliRunner, Result
 
-from workflow import defaults, realisations
+from workflow import defaults, realisations, schemas, sw4
+from workflow.crs import DEFAULT_CRS
 from workflow.defaults import DefaultsVersion
+from workflow.realisations import RealisationMetadata, RealisationParseError
 from workflow.scripts import migrate
 from workflow.scripts.migrate import Action
 
@@ -529,7 +532,12 @@ def test_remembered_selection_asks_again_for_new_keys(
 def test_check_passes_for_rupture_generation_without_new_keys(tmp_path: Path) -> None:
     """A section written before `propagation` and `reach` existed needs no migration."""
     data = {
-        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        "metadata": {
+            "name": "event",
+            "version": "2",
+            "defaults_version": str(NEW),
+            "crs": "EPSG:2193",
+        },
         **copy.deepcopy(migrate._default_sections(NEW)),
     }
     assert "propagation" not in data["rupture_generation"]
@@ -541,7 +549,12 @@ def test_check_passes_for_rupture_generation_without_new_keys(tmp_path: Path) ->
 def test_check_passes_for_rupture_generation_with_new_keys(tmp_path: Path) -> None:
     """Choosing a propagation and reach is not a difference from the defaults."""
     data: dict[str, Any] = {
-        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        "metadata": {
+            "name": "event",
+            "version": "2",
+            "defaults_version": str(NEW),
+            "crs": "EPSG:2193",
+        },
         **copy.deepcopy(migrate._default_sections(NEW)),
     }
     data["rupture_generation"]["propagation"] = "likeliest"
@@ -555,7 +568,12 @@ def test_check_passes_for_rupture_generation_with_new_keys(tmp_path: Path) -> No
 def test_check_passes_for_segment_tables(tmp_path: Path) -> None:
     """A source's own tables are not a difference from the defaults, which have none."""
     data: dict[str, Any] = {
-        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        "metadata": {
+            "name": "event",
+            "version": "2",
+            "defaults_version": str(NEW),
+            "crs": "EPSG:2193",
+        },
         **copy.deepcopy(migrate._default_sections(NEW)),
     }
     for config in realisations.source_sections(
@@ -574,3 +592,112 @@ def test_check_passes_for_segment_tables(tmp_path: Path) -> None:
     assert prompter.asked == []
     assert result.migrated == data
     assert run_cli(path, "--check").exit_code == 0
+
+
+# Realisation format
+
+
+def format_1_realisation() -> dict[str, Any]:
+    """A version 1 realisation on the current defaults, with its SW4 grid
+    projection written out as the defaults held it before the CRS was stored."""
+    sections = copy.deepcopy(migrate._default_sections(NEW))
+    grid = next(
+        command for command in sections["sw4"]["commands"] if command["name"] == "grid"
+    )
+    grid["parameters"] = {
+        "proj": "tmerc",
+        "ellps": "GRS80",
+        "lon_p": 173.0,
+        "lat_p": 0.0,
+        "scale": 0.9996,
+    }
+    return {
+        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        **sections,
+    }
+
+
+def test_format_1_gains_nztm_and_loses_the_grid_projection(tmp_path: Path) -> None:
+    """An old realisation is in EPSG:2193, and its SW4 grid's projection now
+    comes from that CRS."""
+    path = write(tmp_path / "realisation.json", format_1_realisation())
+
+    result = run_migrate(Answers(), path)
+
+    assert not result.errors
+    metadata = result.migrated["metadata"]
+    assert metadata["crs"] == "EPSG:2193"
+    assert metadata["version"] == schemas.REALISATION_FORMAT_VERSION
+    (grid,) = [
+        command
+        for command in result.migrated["sw4"]["commands"]
+        if command["name"] == "grid"
+    ]
+    assert not set(grid.get("parameters", {})) & sw4.GRID_PROJECTION_KEYS
+    assert "metadata: added crs EPSG:2193" in result.changes
+
+    # Written, it loads in EPSG:2193, and needs no further migration.
+    assert run_cli(path, "--yes").exit_code == 0
+    assert RealisationMetadata.read_from_realisation(path).crs == DEFAULT_CRS
+    assert run_cli(path, "--check").exit_code == 0
+
+
+def test_format_1_does_not_load_unmigrated(tmp_path: Path) -> None:
+    path = write(tmp_path / "realisation.json", format_1_realisation())
+    with pytest.raises(RealisationParseError, match="migrate"):
+        RealisationMetadata.read_from_realisation(path)
+
+
+def test_check_fails_for_format_1(tmp_path: Path) -> None:
+    """Up to date in every value, a version 1 realisation still needs migrating."""
+    data = format_1_realisation()
+    path = write(tmp_path / "realisation.json", data)
+    result = run_cli(path, "--check")
+    assert result.exit_code == 1, result.output
+    assert read(path) == data
+
+
+@pytest.mark.parametrize(
+    "crs",
+    [
+        "EPSG:32719",
+        pyproj.CRS(
+            "+proj=tmerc +lat_0=-33 +lon_0=-70.5 +k=1 +ellps=WGS84 +units=m"
+        ).to_wkt(),
+    ],
+)
+def test_new_realisation_keeps_its_crs(tmp_path: Path, crs: str) -> None:
+    """A current realisation's CRS is not touched, whether a code or WKT."""
+    data = {
+        "metadata": {
+            "name": "event",
+            "version": schemas.REALISATION_FORMAT_VERSION,
+            "defaults_version": str(NEW),
+            "crs": crs,
+        },
+        **copy.deepcopy(migrate._default_sections(NEW)),
+    }
+    path = write(tmp_path / "realisation.json", data)
+    assert run_cli(path, "--check").exit_code == 0
+    assert run_cli(path, "--yes").exit_code == 0
+    assert read(path)["metadata"]["crs"] == crs
+    assert RealisationMetadata.read_from_realisation(path).crs == pyproj.CRS(crs)
+
+
+def test_unknown_format_version_is_an_error(tmp_path: Path) -> None:
+    data = format_1_realisation()
+    data["metadata"]["version"] = "99"
+    path = write(tmp_path / "realisation.json", data)
+    result = run_migrate(Answers(), path)
+    assert any("Unknown realisation format version '99'" in e for e in result.errors)
+
+
+def test_format_1_with_a_malformed_sw4_command_is_reported(tmp_path: Path) -> None:
+    """A command that is not a dictionary is the schema check's error to report,
+    not a crash in the format migration."""
+    data = format_1_realisation()
+    data["sw4"]["commands"].append("grid")
+    path = write(tmp_path / "realisation.json", data)
+    result = run_migrate(Answers(), path)
+    assert any("sw4" in error for error in result.errors)
+    assert result.migrated["metadata"]["crs"] == "EPSG:2193"

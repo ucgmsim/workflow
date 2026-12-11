@@ -1,12 +1,22 @@
 """SW4 grid geometry and checks.
 
-Covers the refined grid and the supergrid (absorbing sponge). Inside the sponge
-SW4 solves a damped equation, so sources and receivers there do not produce
-valid ground motion.
+Covers the refined grid, the supergrid (absorbing sponge) and the map
+projection of the grid. Inside the sponge SW4 solves a damped equation, so
+sources and receivers there do not produce valid ground motion.
+
+The projection of SW4's `grid` command comes from the realisation's CRS
+(`grid_projection`), so SW4 places its grid in the same CRS as the domain and
+the NZCVM velocity model.
 """
 
 import math
+from typing import Any
 
+import numpy as np
+import numpy.typing as npt
+import pyproj
+
+from workflow import crs as realisation_crs
 from workflow.realisations import (
     DomainParameters,
     Refinements,
@@ -40,6 +50,181 @@ SUPERGRID_DEPTH_COORDINATES = {
 }
 """Map from SW4's per-station supergrid-depth datasets (metres and grid points)
 to the station coordinates `lf-to-xarray` writes and `im-calc` reads."""
+
+
+GRID_PROJECTION_KEYS = frozenset(
+    {"proj", "zone", "ellps", "datum", "lon_p", "lat_p", "scale", "mlat", "mlon"}
+)
+"""The parameters of SW4's `grid` command that set its map projection.
+
+`grid_projection` derives them from the realisation's CRS, so a realisation's
+`grid` command must not set them (`sw4/src/parseInputFile.C`, `processGrid`)."""
+
+GRID_PROJECTION_TOLERANCE_M = 0.01
+"""How far, in metres, SW4's projection may place a domain corner from where
+the realisation's CRS places it, relative to the grid origin."""
+
+SW4_GEOGRAPHIC_CRS = "+proj=latlong +datum=NAD83"
+"""The geographic CRS SW4 projects latitude and longitude from
+(`sw4/src/GeographicProjection.C`)."""
+
+_TRANSVERSE_MERCATOR = "Transverse Mercator"
+
+_PREFERRED_ELLIPSOIDS = ("GRS80", "WGS84")
+"""PROJ ellipsoid names to prefer when several have the same shape."""
+
+
+def _proj_ellipsoid(crs: pyproj.CRS) -> str:
+    """The PROJ name (`+ellps`) of a CRS's ellipsoid.
+
+    Parameters
+    ----------
+    crs : pyproj.CRS
+        The CRS.
+
+    Returns
+    -------
+    str
+        The PROJ ellipsoid name, such as ``GRS80``.
+
+    Raises
+    ------
+    ValueError
+        If PROJ has no named ellipsoid of that shape, which SW4's `ellps`
+        option needs.
+    """
+    ellipsoid = crs.ellipsoid
+    if ellipsoid is None:
+        raise ValueError(f"{realisation_crs.describe(crs)} has no ellipsoid.")
+    matches = [
+        name
+        for name, shape in pyproj.get_ellps_map().items()
+        if math.isclose(shape["a"], ellipsoid.semi_major_metre, abs_tol=1e-6)
+        and "rf" in shape
+        and math.isclose(shape["rf"], ellipsoid.inverse_flattening, rel_tol=1e-12)
+    ]
+    if not matches:
+        raise ValueError(
+            f"SW4 cannot use {realisation_crs.describe(crs)}: PROJ has no named"
+            f" ellipsoid like its {ellipsoid.name!r}, and SW4's grid command takes"
+            " the ellipsoid only by name (ellps=)."
+        )
+    preferred = [name for name in _PREFERRED_ELLIPSOIDS if name in matches]
+    return (preferred or sorted(matches))[0]
+
+
+def grid_projection(crs: pyproj.CRS) -> dict[str, Any]:
+    """Derive the projection parameters of SW4's `grid` command from a CRS.
+
+    SW4 builds a PROJ definition from its `grid` command's `proj`, `ellps`,
+    `lon_p` (`+lon_0`), `lat_p` (`+lat_0`) and `scale` (`+k_0`), and places
+    the grid by projecting its origin and adding the grid offsets rotated by
+    `az`. Only differences from the origin are used, so a false easting and
+    northing (which SW4 cannot take) do not move the grid, and are left out.
+    For EPSG:2193 this gives ``proj=tmerc ellps=GRS80 lon_p=173 lat_p=0
+    scale=0.9996``, the parameters the defaults held before the CRS was
+    stored.
+
+    Parameters
+    ----------
+    crs : pyproj.CRS
+        The realisation's projected CRS.
+
+    Returns
+    -------
+    dict[str, Any]
+        The `grid` command parameters, `proj` first (PROJ needs `+proj`
+        before the others).
+
+    Raises
+    ------
+    ValueError
+        If SW4 cannot express the CRS: a projection other than transverse
+        Mercator (which includes UTM), a prime meridian other than
+        Greenwich, or an ellipsoid PROJ has no name for.
+    """
+    operation = crs.coordinate_operation
+    method = operation.method_name if operation is not None else None
+    if operation is None or method != _TRANSVERSE_MERCATOR:
+        raise ValueError(
+            f"SW4 cannot use {realisation_crs.describe(crs)}: its projection is"
+            f" {method!r}, and the workflow can give SW4's grid command only a"
+            f" {_TRANSVERSE_MERCATOR} (proj=tmerc) projection, such as NZTM or"
+            " a UTM zone."
+        )
+    if crs.prime_meridian is None or crs.prime_meridian.longitude != 0.0:
+        raise ValueError(
+            f"SW4 cannot use {realisation_crs.describe(crs)}: its prime meridian"
+            " is not Greenwich."
+        )
+    parameters = {parameter.name: parameter for parameter in operation.params}
+
+    def degrees(name: str) -> float:
+        parameter = parameters[name]
+        if parameter.unit_name != "degree":
+            raise ValueError(
+                f"SW4 cannot use {realisation_crs.describe(crs)}: its {name} is in"
+                f" {parameter.unit_name}, not degrees."
+            )
+        return float(parameter.value)
+
+    return {
+        "proj": "tmerc",
+        "ellps": _proj_ellipsoid(crs),
+        "lon_p": degrees("Longitude of natural origin"),
+        "lat_p": degrees("Latitude of natural origin"),
+        "scale": float(parameters["Scale factor at natural origin"].value),
+    }
+
+
+def check_grid_projection(
+    crs: pyproj.CRS, projection: dict[str, Any], lat_lon: npt.ArrayLike
+) -> None:
+    """Check that SW4's projection places some points where a CRS does.
+
+    SW4 projects from `SW4_GEOGRAPHIC_CRS` to the PROJ definition its `grid`
+    command builds, and measures from the grid origin. Each point, relative
+    to the first, must be within `GRID_PROJECTION_TOLERANCE_M` of where the
+    CRS (from WGS84) places it. This catches an ellipsoid or datum SW4 does
+    not apply, as well as a wrong derivation.
+
+    Parameters
+    ----------
+    crs : pyproj.CRS
+        The realisation's projected CRS.
+    projection : dict[str, Any]
+        The `grid` command's projection parameters, from `grid_projection`.
+    lat_lon : npt.ArrayLike
+        The points, shape (n, 2), in (lat, lon) order. The first is the grid
+        origin.
+
+    Raises
+    ------
+    ValueError
+        If SW4 would place a point further than the tolerance from where the
+        CRS places it.
+    """
+    points = np.atleast_2d(np.asarray(lat_lon, dtype=np.float64))
+    sw4_definition = (
+        f"+proj={projection['proj']} +ellps={projection['ellps']}"
+        f" +lon_0={projection['lon_p']} +lat_0={projection['lat_p']}"
+        f" +k_0={projection['scale']!r} +units=m"
+    )
+    sw4_transformer = pyproj.Transformer.from_crs(
+        SW4_GEOGRAPHIC_CRS, sw4_definition, always_xy=True
+    )
+    crs_transformer = pyproj.Transformer.from_crs(
+        realisation_crs.WGS84, crs, always_xy=True
+    )
+    sw4_xy = np.column_stack(sw4_transformer.transform(points[:, 1], points[:, 0]))
+    crs_xy = np.column_stack(crs_transformer.transform(points[:, 1], points[:, 0]))
+    error = np.linalg.norm((sw4_xy - sw4_xy[0]) - (crs_xy - crs_xy[0]), axis=1).max()
+    if not error <= GRID_PROJECTION_TOLERANCE_M:
+        raise ValueError(
+            f"SW4's projection ({sw4_definition}) places the domain up to"
+            f" {error:.3f} m from where {realisation_crs.describe(crs)} places it,"
+            f" past the {GRID_PROJECTION_TOLERANCE_M} m tolerance."
+        )
 
 
 def supergrid_width(sw4_params: SW4Parameters, coarsest_resolution: float) -> float:

@@ -23,15 +23,9 @@ sw4:
   printcycle: 10
   nz_min: 12
   commands:
+    # The grid's map projection comes from the realisation's CRS,
+    # `metadata.crs`; see `workflow.sw4.grid_projection`.
     - name: "grid"
-      parameters:
-        {
-          proj: "tmerc",
-          ellps: "GRS80",
-          lon_p: 173.0,
-          lat_p: 0.0,
-          scale: 0.9996,
-        }
     # In metres, so the sponge does not vary with the coarsest grid spacing.
     # 15 cells of the 800 m grid; SW4 is stable down to about 12.
     - name: "supergrid"

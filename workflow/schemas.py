@@ -8,6 +8,7 @@ for a description of realisations and the schemas.
 
 import dataclasses
 import datetime
+import functools
 import itertools
 import math
 from enum import IntEnum, StrEnum
@@ -24,8 +25,15 @@ from gm_models.constants import TectType
 from IM import im_calculation
 from site_calculation.backarc import BackarcModel
 from source_modelling import rupture_propagation, sources
+from workflow import crs as realisation_crs
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
+
+REALISATION_FORMAT_VERSION = "2"
+"""The version of the realisation format this package reads and writes.
+
+Version 2 added `metadata.crs`. `migrate` brings a version 1 realisation up to
+date."""
 
 if TYPE_CHECKING:
     from nzcvm.config.grids.terrain import Decay
@@ -349,8 +357,12 @@ POINT_SCHEMA = Schema(
                 "dip_dir", description="The dip direction bearing of the point source"
             ): And(NUMBER, _is_valid_bearing),
         },
+        # The realisation's CRS is not part of the section, so each source
+        # validates to a function that builds it in the CRS it is given (see
+        # `SourceConfig.from_dict`).
         Use(
-            lambda schema: sources.Point.from_lat_lon_depth(
+            lambda schema: functools.partial(
+                sources.Point.from_lat_lon_depth,
                 schema["coordinates"],
                 length_m=schema["length"],
                 width_m=schema["width"],
@@ -378,7 +390,11 @@ PLANE_SCHEMA = Schema(
                 _has_non_negative_depth,
             ),
         },
-        Use(lambda schema: sources.Plane.from_corners(schema["corners"])),
+        Use(
+            lambda schema: functools.partial(
+                sources.Plane.from_corners, schema["corners"]
+            )
+        ),
     )
 )
 
@@ -401,7 +417,11 @@ FAULT_SCHEMA = Schema(
                 ),
             ),
         },
-        Use(lambda schema: sources.Fault.from_corners(schema["corners"])),
+        Use(
+            lambda schema: functools.partial(
+                sources.Fault.from_corners, schema["corners"]
+            )
+        ),
     )
 )
 
@@ -959,8 +979,15 @@ SRF_SCHEMA = Schema(
 
 DOMAIN_SCHEMA = Schema(
     {
+        # A function of the realisation's CRS, like the sources (see
+        # `DomainParameters.from_dict`).
         Literal("domain", description="The corners of the simulation domain."): And(
-            LAT_LON_SCHEMA, Use(BoundingBox.from_wgs84_coordinates)
+            LAT_LON_SCHEMA,
+            Use(
+                lambda corners: functools.partial(
+                    BoundingBox.from_wgs84_coordinates, corners
+                )
+            ),
         ),
         Literal("depth", description="The depth of the model (in km)"): And(
             NUMBER, _is_positive
@@ -1133,8 +1160,12 @@ REALISATION_METADATA_SCHEMA = Schema(
     {
         Literal("name", description="The name of the realisation"): str,
         Literal("version", description="The version of the realisation format"): Or(
-            "1"
+            REALISATION_FORMAT_VERSION
         ),
+        Literal(
+            "crs",
+            description="The projected CRS of the realisation, in which its sources and domain are projected and its simulations gridded: an authority code such as EPSG:2193 (NZTM2000, for New Zealand), or WKT.",
+        ): And(str, Use(realisation_crs.parse_crs)),
         Optional(
             Literal(
                 "tag",
@@ -1516,7 +1547,7 @@ SW4_COMMAND_SCHEMA = Schema(
     {
         "name": str,
         # No schema default: SW4Command's default_factory gives each command its own dict.
-        Optional("parameters"): {str: Or(str, int, float, bool, None)},
+        Optional("parameters"): {Optional(str): Or(str, int, float, bool, None)},
     }
 )
 

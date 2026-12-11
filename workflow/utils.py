@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any, overload
 
 import psutil
+import pyproj
 import shapely
 from shapely import Geometry
 
@@ -16,6 +17,9 @@ import region_geo
 # (Snares, Auckland, Campbell, Antipodes, Bounty), which region_geo does not
 # treat as outlying.
 NZ_MAINLAND_BBOX = (166.0, -47.5, 179.0, -34.0)
+
+NZ_OUTLINE_CRS = pyproj.CRS.from_epsg(2193)
+"""The CRS of `get_nz_outline_polygon`, EPSG:2193 (NZTM2000)."""
 
 
 def get_nz_outline_polygon() -> Geometry:
@@ -28,16 +32,15 @@ def get_nz_outline_polygon() -> Geometry:
     Returns
     -------
     Geometry
-        The land area of New Zealand in NZTM, with coordinates ordered
-        (northing, easting) to match ``qcore.coordinates.wgs_depth_to_nztm``.
+        The land area of New Zealand in `NZ_OUTLINE_CRS` (EPSG:2193), with
+        coordinates ordered (easting, northing), the order of
+        `source_modelling.crs` and `workflow.bounding_box.BoundingBox`.
     """
     islands = region_geo.get_coastline(
-        bbox=NZ_MAINLAND_BBOX, crs="EPSG:2193"
+        bbox=NZ_MAINLAND_BBOX, crs=NZ_OUTLINE_CRS.to_string()
     ).geometry.to_numpy()
     # Simplifying before the union is several times faster than after it.
-    land = shapely.union_all(shapely.simplify(islands, 100))
-    # EPSG:2193 geometries are (easting, northing); qcore uses (northing, easting).
-    return shapely.transform(land, lambda coords: coords[:, ::-1])
+    return shapely.union_all(shapely.simplify(islands, 100))
 
 
 def get_available_cores() -> int:

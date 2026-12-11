@@ -14,7 +14,7 @@ Inputs
 
 Outputs
 -------
-A realisation file containing source configurations, rupture propagation configurations, and metadata.
+A realisation file containing source configurations, rupture propagation configurations, and metadata. The realisation is in the CRS given by `--crs`, EPSG:2193 (NZTM2000) by default; an event outside New Zealand needs a CRS that covers it, such as its UTM zone.
 
 Environment
 -----------
@@ -43,6 +43,7 @@ from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import focal_mechanism, magnitude_scaling, moment, sources
 from source_modelling.community_fault_model import NodalPlane
+from workflow import crs as realisation_crs
 from workflow import defaults, realisations
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
@@ -53,6 +54,7 @@ from workflow.realisations import (
     RupturePropagationConfig,
     SourceConfig,
 )
+from workflow.schemas import REALISATION_FORMAT_VERSION
 
 MOMENT_TENSOR_SOLUTION_URL = "https://raw.githubusercontent.com/GeoNet/data/main/moment-tensor/GeoNet_CMT_solutions.csv"
 NAN_PUBLIC_ID = "9999999"
@@ -140,6 +142,7 @@ def gcmt_to_realisation(
             readable=True,
         ),
     ] = None,
+    crs: str = "EPSG:2193",
 ) -> None:
     """Generate a realisation from a GCMT solution.
 
@@ -179,7 +182,16 @@ def gcmt_to_realisation(
     solution_origin : Path | None
         If provided, use a supplied CSV of CMT solutions to lookup geometry.
         Must follow the format of the Geonet CMT solutions file.
+    crs : str
+        The projected CRS the realisation is in (an authority code such as
+        ``EPSG:32719``, a PROJ string or WKT). Defaults to EPSG:2193 (NZTM2000),
+        for New Zealand. It must cover the source without distorting lengths
+        by more than 1%; the error names a UTM zone that does.
     """
+    try:
+        realisation_projection = realisation_crs.parse_crs(crs)
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint="--crs") from error
     if (shypo is not None or dhypo is not None) and (
         lat_hypo is not None or lon_hypo is not None
     ):
@@ -271,6 +283,7 @@ def gcmt_to_realisation(
             strike=selected_nodal_plane.strike,
             dip=selected_nodal_plane.dip,
             dip_dir=dip_direction,
+            crs=realisation_projection,
         )
 
     else:
@@ -280,6 +293,7 @@ def gcmt_to_realisation(
             length,
             width,
             strike=selected_nodal_plane.strike,
+            crs=realisation_projection,
         )
 
         if plane.bounds[:, 2].min() < 0:
@@ -320,6 +334,9 @@ def gcmt_to_realisation(
         hypocentre = np.array([1 / 2, 1 / 2])
 
     source_config = SourceConfig(source_geometries={gcmt_event_id: source_geometry})
+    realisation_crs.check_sources(
+        realisation_projection, source_config.source_geometries.values()
+    )
     # A subduction source's own defaults, in the sections they change.
     source_sections = realisations.source_sections(
         defaults_version,
@@ -337,7 +354,11 @@ def gcmt_to_realisation(
         hypocentre=hypocentre,
     )
     metadata = RealisationMetadata(
-        name=gcmt_event_id, version="1", defaults_version=defaults_version, tag="gcmt"
+        name=gcmt_event_id,
+        version=REALISATION_FORMAT_VERSION,
+        defaults_version=defaults_version,
+        tag="gcmt",
+        crs=realisation_projection,
     )
 
     realisation_ffp.parent.mkdir(parents=True, exist_ok=True)

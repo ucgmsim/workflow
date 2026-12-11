@@ -1,6 +1,7 @@
 """Tests for `workflow.sw4`."""
 
 import numpy as np
+import pyproj
 import pytest
 
 from workflow import defaults, sw4
@@ -391,3 +392,102 @@ def test_gridpoints_from_domain_floors_each_layer() -> None:
     # 2e11 / 2.7e7 = 7407.4 and 4e11 / 2.16e8 = 1851.9: floored separately
     # that is 9258, not the 9259 of flooring the sum.
     assert sw4.gridpoints_from_domain(domain_parameters(3.0), refinements) == 9258
+
+
+# The grid's map projection
+
+
+def test_nztm_gives_the_projection_the_defaults_held() -> None:
+    """EPSG:2193 gives back exactly the grid projection the defaults files held
+    before the CRS was stored."""
+    assert sw4.grid_projection(pyproj.CRS.from_epsg(2193)) == {
+        "proj": "tmerc",
+        "ellps": "GRS80",
+        "lon_p": 173.0,
+        "lat_p": 0.0,
+        "scale": 0.9996,
+    }
+
+
+def test_utm_gives_its_zone_meridian() -> None:
+    """UTM zone 19S (Chile): central meridian -69, WGS84, k 0.9996. Its false
+    northing of 10,000 km is dropped, since SW4 measures from the origin."""
+    assert sw4.grid_projection(pyproj.CRS.from_epsg(32719)) == {
+        "proj": "tmerc",
+        "ellps": "WGS84",
+        "lon_p": -69.0,
+        "lat_p": 0.0,
+        "scale": 0.9996,
+    }
+
+
+def test_projection_starts_with_proj() -> None:
+    """PROJ needs `+proj` first, and SW4 writes the options in the order given."""
+    assert next(iter(sw4.grid_projection(pyproj.CRS.from_epsg(2193)))) == "proj"
+    assert set(sw4.grid_projection(pyproj.CRS.from_epsg(2193))) <= (
+        sw4.GRID_PROJECTION_KEYS
+    )
+
+
+@pytest.mark.parametrize(
+    ("crs", "match"),
+    [
+        ("EPSG:3857", "Pseudo Mercator"),
+        (
+            "+proj=lcc +lat_1=-30 +lat_2=-40 +lon_0=170 +ellps=GRS80 +units=m",
+            "Lambert Conic Conformal",
+        ),
+        ("+proj=tmerc +lon_0=170 +a=6378000 +rf=300 +units=m", "no named ellipsoid"),
+        ("+proj=tmerc +lon_0=2 +pm=paris +ellps=GRS80 +units=m", "prime meridian"),
+    ],
+)
+def test_projection_sw4_cannot_use_is_refused(crs: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        sw4.grid_projection(pyproj.CRS(crs))
+
+
+@pytest.mark.parametrize(
+    ("epsg", "centroid"),
+    [
+        (2193, (-43.5, 172.6)),
+        (2193, (-38.0, 177.8)),
+        (2193, (-46.0, 167.0)),
+        (32719, (-33.45, -70.67)),
+        (32611, (34.05, -118.24)),
+    ],
+)
+def test_sw4_places_the_domain_where_the_crs_does(
+    epsg: int, centroid: tuple[float, float]
+) -> None:
+    """Measured from the origin, SW4's projection (from NAD83 latitude and
+    longitude) and the CRS (from WGS84) agree to well under a millimetre over a
+    300 x 200 km domain."""
+    crs = pyproj.CRS.from_epsg(epsg)
+    projection = sw4.grid_projection(crs)
+    domain = BoundingBox.from_centroid_bearing_extents(
+        centroid, 30.0, 300.0, 200.0, crs
+    )
+    sw4.check_grid_projection(crs, projection, domain.corners)
+
+    definition = (
+        f"+proj=tmerc +ellps={projection['ellps']} +lon_0={projection['lon_p']}"
+        f" +lat_0={projection['lat_p']} +k_0={projection['scale']} +units=m"
+    )
+    lat, lon = domain.corners.T
+    sw4_xy = np.column_stack(
+        pyproj.Transformer.from_crs(
+            sw4.SW4_GEOGRAPHIC_CRS, definition, always_xy=True
+        ).transform(lon, lat)
+    )
+    np.testing.assert_allclose(
+        sw4_xy - sw4_xy[0], domain.bounds - domain.bounds[0], atol=1e-6
+    )
+
+
+def test_a_wrong_projection_is_caught() -> None:
+    """A projection SW4 would place the domain with elsewhere fails the check."""
+    crs = pyproj.CRS.from_epsg(2193)
+    domain = BoundingBox.from_centroid_bearing_extents((-43.5, 172.6), 30.0, 100, 100)
+    wrong = sw4.grid_projection(crs) | {"lon_p": 172.0}
+    with pytest.raises(ValueError, match="places the domain up to"):
+        sw4.check_grid_projection(crs, wrong, domain.corners)

@@ -7,7 +7,7 @@ import pytest
 import srf
 import typer
 
-from qcore import coordinates
+from source_modelling import crs as source_crs
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import DomainParameters, RealisationMetadata, Resolution
@@ -27,18 +27,19 @@ def domain() -> BoundingBox:
 
 
 def _write_inputs(
-    tmp_path: Path, domain: BoundingBox, trace_nztm: np.ndarray
+    tmp_path: Path, domain: BoundingBox, trace: np.ndarray
 ) -> tuple[Path, Path, Path]:
-    """Write a realisation, a vertical two-point SRF along ``trace_nztm``, and a velocity model."""
+    """Write a realisation, a vertical two-point SRF along ``trace`` (easting,
+    northing in the domain's CRS), and a velocity model."""
     realisation_ffp = tmp_path / "realisation.json"
     RealisationMetadata(
-        name="Test_REL01", version="1", defaults_version=DefaultsVersion.v26_7_1Hz
+        name="Test_REL01", version="2", defaults_version=DefaultsVersion.v26_7_1Hz
     ).write_to_realisation(realisation_ffp)
     domain_parameters = DomainParameters(domain=domain, depth=DEPTH_KM, duration=60.0)
     domain_parameters.write_to_realisation(realisation_ffp)
     Resolution(resolution=RESOLUTION_KM).write_to_realisation(realisation_ffp)
 
-    lat_lon = coordinates.nztm_to_wgs_depth(trace_nztm)
+    lat_lon = source_crs.projected_to_wgs_depth(trace, domain.crs)
     n = len(lat_lon)
     values = {
         "lon": lat_lon[:, 1],
@@ -94,18 +95,18 @@ def _write_inputs(
 
 def test_fault_well_inside_domain_passes(tmp_path: Path, domain: BoundingBox) -> None:
     """A fault far from every edge of the domain passes the check."""
-    # The domain polygon is in NZTM (northing, easting) order.
-    min_n, min_e, max_n, max_e = domain.polygon.bounds
+    # The domain polygon is (easting, northing) in the domain's CRS.
+    min_e, min_n, max_e, max_n = domain.polygon.bounds
     centre_n = (min_n + max_n) / 2
-    trace = np.array([[centre_n, min_e + 30_000], [centre_n, max_e - 30_000]])
+    trace = np.array([[min_e + 30_000, centre_n], [max_e - 30_000, centre_n]])
     check_domain.check_domain(*_write_inputs(tmp_path, domain, trace))
 
 
 def test_fault_close_to_domain_edge_fails(tmp_path: Path, domain: BoundingBox) -> None:
     """A fault inside the domain but within 1 km of its edge fails the check."""
-    # The domain polygon is in NZTM (northing, easting) order.
-    _min_n, min_e, max_n, max_e = domain.polygon.bounds
+    # The domain polygon is (easting, northing) in the domain's CRS.
+    min_e, _min_n, max_e, max_n = domain.polygon.bounds
     edge_n = max_n - 500.0
-    trace = np.array([[edge_n, min_e + 20_000], [edge_n, max_e - 20_000]])
+    trace = np.array([[min_e + 20_000, edge_n], [max_e - 20_000, edge_n]])
     with pytest.raises(typer.Exit):
         check_domain.check_domain(*_write_inputs(tmp_path, domain, trace))

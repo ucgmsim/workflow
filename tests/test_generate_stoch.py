@@ -593,7 +593,7 @@ def realisation_ffp(tmp_path: Path) -> Path:
     realisation_ffp = tmp_path / "realisation.json"
     realisations.RealisationMetadata(
         name="generate stoch test",
-        version="1",
+        version="2",
         defaults_version=defaults.DefaultsVersion.v24_2_2_1,
     ).write_to_realisation(realisation_ffp)
     write_sources(realisation_ffp, ["a"])

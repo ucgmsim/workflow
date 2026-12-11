@@ -16,8 +16,29 @@ import schema
 from IM import im_calculation
 from site_calculation.backarc import BackarcModel
 from source_modelling import magnitude_scaling, rupture_propagation
-from workflow import bounding_box, defaults, realisations, schemas
+from workflow import bounding_box, crs, defaults, realisations, schemas
 from workflow.realisations import SourceConfig, SW4Command
+
+
+def write_metadata(realisation_ffp: Path) -> dict:
+    """Write the metadata a projected section is read with, in EPSG:2193.
+
+    Parameters
+    ----------
+    realisation_ffp : Path
+        The realisation to write to.
+
+    Returns
+    -------
+    dict
+        The metadata section as written.
+    """
+    realisations.RealisationMetadata(
+        name="test",
+        version=schemas.REALISATION_FORMAT_VERSION,
+        defaults_version=defaults.DefaultsVersion.v24_2_2_1,
+    ).write_to_realisation(realisation_ffp)
+    return json.loads(realisation_ffp.read_text())["metadata"]
 
 
 def test_bounding_box_example(tmp_path: Path) -> None:
@@ -32,9 +53,11 @@ def test_bounding_box_example(tmp_path: Path) -> None:
         duration=60.0,
     )
     realisation_ffp = tmp_path / "realisation.json"
+    metadata = write_metadata(realisation_ffp)
     domain_parameters.write_to_realisation(realisation_ffp)
     with open(realisation_ffp, "r") as realisation_handle:
         assert json.load(realisation_handle) == {
+            "metadata": metadata,
             "domain": {
                 "domain": [
                     {"latitude": -43.524793866326725, "longitude": 171.76204128885567},
@@ -44,7 +67,7 @@ def test_bounding_box_example(tmp_path: Path) -> None:
                 ],
                 "depth": 40.0,
                 "duration": 60.0,
-            }
+            },
         }
     domain_parameters_read = realisations.DomainParameters.read_from_realisation(
         realisation_ffp
@@ -410,7 +433,7 @@ def test_bad_config_key(tmp_path: Path) -> None:
 def test_metadata(tmp_path: Path) -> None:
     metadata = realisations.RealisationMetadata(
         name="consecutive write test",
-        version="1",
+        version="2",
         defaults_version=defaults.DefaultsVersion.v24_2_2_1,
     )
     realisation_ffp = tmp_path / "realisation.json"
@@ -419,10 +442,11 @@ def test_metadata(tmp_path: Path) -> None:
         assert json.load(realisation_handle) == {
             "metadata": {
                 "name": "consecutive write test",
-                "version": "1",
+                "version": "2",
                 "defaults_version": "24.2.2.1",
                 "tag": None,
                 "event_time": None,
+                "crs": "EPSG:2193",
             },
         }
 
@@ -435,7 +459,7 @@ def test_metadata(tmp_path: Path) -> None:
 def test_metadata_event_time_round_trips_as_iso_8601(tmp_path: Path) -> None:
     metadata = realisations.RealisationMetadata(
         name="Darfield",
-        version="1",
+        version="2",
         defaults_version=defaults.DefaultsVersion.v24_2_2_1,
         event_time=datetime(2010, 9, 3, 16, 35, 46, tzinfo=UTC),
     )
@@ -455,7 +479,12 @@ def test_metadata_event_time_round_trips_as_iso_8601(tmp_path: Path) -> None:
 def test_metadata_without_event_time_reads_as_none() -> None:
     """Realisations written before `event_time` existed still load."""
     metadata = realisations.RealisationMetadata.from_dict(
-        {"name": "old", "version": "1", "defaults_version": "24.2.2.1"}
+        {
+            "name": "old",
+            "version": "2",
+            "defaults_version": "24.2.2.1",
+            "crs": "EPSG:2193",
+        }
     )
     assert metadata.event_time is None
 
@@ -466,9 +495,10 @@ def test_metadata_event_time_needs_a_timezone_aware_timestamp(event_time: str) -
         realisations.RealisationMetadata.from_dict(
             {
                 "name": "Darfield",
-                "version": "1",
+                "version": "2",
                 "defaults_version": "24.2.2.1",
                 "event_time": event_time,
+                "crs": "EPSG:2193",
             }
         )
 
@@ -1194,11 +1224,13 @@ def test_sources(tmp_path: Path) -> None:
         }
     }
     realisation_ffp = tmp_path / "realisation_expected.json"
+    metadata = write_metadata(realisation_ffp)
     with open(realisation_ffp, "w") as f:
-        json.dump(source_json, f)
+        json.dump({"metadata": metadata} | source_json, f)
 
     sources = SourceConfig.read_from_realisation(realisation_ffp)
     realisation_generated_ffp = tmp_path / "realisation_generated.json"
+    write_metadata(realisation_generated_ffp)
     sources.write_to_realisation(realisation_generated_ffp)
 
     with (
@@ -1520,7 +1552,7 @@ def test_plane_source_to_dict() -> None:
                 },
             ],
         }
-    )
+    )(crs=crs.DEFAULT_CRS)
     config_dict = SourceConfig(source_geometries={"plane": plane}).to_dict()
     plane_dict = config_dict["source_geometries"]["plane"]
     assert set(plane_dict) == {"type", "corners"}
@@ -1771,3 +1803,61 @@ def test_logtrail_init_none() -> None:
     assert len(trail.log) == 1
     assert trail.log[0].utility == "utility"
     assert trail.log[0].args == ["--flag"]
+
+
+def test_sections_are_read_in_the_realisation_crs(tmp_path: Path) -> None:
+    """Sources and domain are stored in latitude and longitude and read back in
+    the realisation's CRS."""
+    utm = crs.parse_crs("EPSG:32719")
+    realisation_ffp = tmp_path / "realisation.json"
+    realisations.RealisationMetadata(
+        name="chile",
+        version=schemas.REALISATION_FORMAT_VERSION,
+        defaults_version=defaults.DefaultsVersion.v26_7_1Hz,
+        crs=utm,
+    ).write_to_realisation(realisation_ffp)
+    domain = bounding_box.BoundingBox.from_centroid_bearing_extents(
+        np.array([-33.45, -70.67]), 30.0, 100.0, 80.0, crs=utm
+    )
+    realisations.DomainParameters(
+        domain=domain, depth=40.0, duration=60.0
+    ).write_to_realisation(realisation_ffp)
+
+    read = realisations.DomainParameters.read_from_realisation(realisation_ffp).domain
+    assert read.crs == utm
+    np.testing.assert_allclose(read.bounds, domain.bounds, atol=1e-6)
+
+
+def test_section_in_another_crs_is_not_written(tmp_path: Path) -> None:
+    realisation_ffp = tmp_path / "realisation.json"
+    write_metadata(realisation_ffp)
+    domain = bounding_box.BoundingBox.from_centroid_bearing_extents(
+        np.array([-33.45, -70.67]),
+        30.0,
+        100.0,
+        80.0,
+        crs=crs.parse_crs("EPSG:32719"),
+    )
+    with pytest.raises(ValueError, match="domain section is in EPSG:32719"):
+        realisations.DomainParameters(
+            domain=domain, depth=40.0, duration=60.0
+        ).write_to_realisation(realisation_ffp)
+    assert "domain" not in json.loads(realisation_ffp.read_text())
+
+
+def test_sources_need_the_metadata_crs(tmp_path: Path) -> None:
+    """Without metadata there is no CRS to read projected sections in."""
+    realisation_ffp = tmp_path / "realisation.json"
+    domain = bounding_box.BoundingBox.from_centroid_bearing_extents(
+        np.array([-43.5, 172.6]), 30.0, 100.0, 80.0
+    )
+    realisations.DomainParameters(
+        domain=domain, depth=40.0, duration=60.0
+    ).write_to_realisation(realisation_ffp)
+    with pytest.raises(realisations.RealisationParseError, match="CRS"):
+        realisations.DomainParameters.read_from_realisation(realisation_ffp)
+
+
+def test_from_dict_without_a_crs_is_refused() -> None:
+    with pytest.raises(ValueError):
+        realisations.SourceConfig.from_dict({"source_geometries": {}})

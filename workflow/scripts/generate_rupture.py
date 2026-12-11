@@ -28,6 +28,9 @@ The draw reads shear speed and density from the realisation's `nzcvm` layers les
 averaging, at every subfault and along every crossing between faults, rather than from
 the rupture file's 1D `[medium]`.
 
+The generator draws in the realisation's CRS (`metadata.crs`), which the rupture file
+states as its geometry's `crs`, and positions it passes to NZCVM are in that CRS.
+
 This is the successor to `realisation-to-srf`, which drives genslip from the `srf`
 section, and runs beside it until that path is retired.
 
@@ -71,12 +74,14 @@ import tomli_w
 import typer
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 
-from qcore import cli, coordinates
+from qcore import cli
 from rupture_generator import Medium, generate, write_fields
 from rupture_generator import config as rupture_config
 from rupture_generator.formats.fields import RECORD_ATTRIBUTE
 from rupture_generator.record import run_record
+from source_modelling import crs as source_crs
 from source_modelling import sources
+from workflow import crs as realisation_crs
 from workflow import log_utils, realisations, velocity_model
 from workflow.realisations import (
     Magnitudes,
@@ -89,7 +94,6 @@ from workflow.realisations import (
     SourceConfig,
     VelocityModel1D,
 )
-from workflow.velocity_model import NZTM_EPSG
 
 app = typer.Typer()
 
@@ -117,24 +121,26 @@ of the trace, so a vertical fault is given the one square to its strike.
 _GEOD = pyproj.Geod(ellps="WGS84")
 
 
-def _azimuth_deg(start: np.ndarray, end: np.ndarray) -> float:
-    """The true azimuth from one NZTM position to another, in degrees.
+def _azimuth_deg(start: np.ndarray, end: np.ndarray, crs: pyproj.CRS) -> float:
+    """The true azimuth from one projected position to another, in degrees.
 
     Parameters
     ----------
     start : np.ndarray
-        The first position, NZTM (northing, easting).
+        The first position, (easting, northing) in `crs`.
     end : np.ndarray
-        The second position, NZTM (northing, easting).
+        The second position, (easting, northing) in `crs`.
+    crs : pyproj.CRS
+        The projected CRS of the positions.
 
     Returns
     -------
     float
         The azimuth at `start`, clockwise from north.
     """
-    (lat0, lon0), (lat1, lon1) = coordinates.nztm_to_wgs_depth(np.vstack([start, end]))[
-        :, :2
-    ]
+    (lat0, lon0), (lat1, lon1) = source_crs.projected_to_wgs_depth(
+        np.vstack([start, end]), crs
+    )[:, :2]
     azimuth, _, _ = _GEOD.inv(lon0, lat0, lon1, lat1)
     return float(azimuth) % 360.0
 
@@ -164,8 +170,10 @@ def fault_section(name: str, geometry: sources.Plane | sources.Fault) -> dict[st
         The GeoJSON `Feature`.
     """
     planes = [geometry] if isinstance(geometry, sources.Plane) else geometry.planes
+    crs = geometry.crs
     # Consecutive planes share a trace corner, so the whole trace is the first plane's
-    # near corner followed by every plane's far one. `bounds` are NZTM (y, x, depth).
+    # near corner followed by every plane's far one. `bounds` are (easting, northing,
+    # depth) in the source's CRS.
     trace = np.vstack([planes[0].bounds[0]] + [plane.bounds[1] for plane in planes])[
         :, :2
     ]
@@ -173,19 +181,19 @@ def fault_section(name: str, geometry: sources.Plane | sources.Fault) -> dict[st
 
     # The generator measures its dip direction 1 km out from the trace's middle point,
     # as a true azimuth, and projects it. The first plane's top-to-bottom vector is that
-    # direction in NZTM, so it is read back as an azimuth from the same point. nshmdb
-    # turns a section's dip direction into an NZTM bearing at each plane's own start, so
-    # its planes hang from vectors a grid convergence apart, and the generator's bottom
-    # corners can sit metres from theirs: far inside a subfault.
+    # direction in the source's CRS, so it is read back as an azimuth from the same
+    # point. nshmdb turns a section's dip direction into a grid bearing at each plane's
+    # own start, so its planes hang from vectors a grid convergence apart, and the
+    # generator's bottom corners can sit metres from theirs: far inside a subfault.
     if abs(dip_deg - 90.0) < VERTICAL_DIP_TOLERANCE_DEG:
-        dip_direction_deg = (_azimuth_deg(trace[0], trace[-1]) + 90.0) % 360.0
+        dip_direction_deg = (_azimuth_deg(trace[0], trace[-1], crs) + 90.0) % 360.0
     else:
         middle = trace[len(trace) // 2]
         heading = planes[0].bounds[-1, :2] - planes[0].bounds[0, :2]
         heading *= 1000.0 / np.linalg.norm(heading)
-        dip_direction_deg = _azimuth_deg(middle, middle + heading)
+        dip_direction_deg = _azimuth_deg(middle, middle + heading, crs)
 
-    located = coordinates.nztm_to_wgs_depth(trace)
+    located = source_crs.projected_to_wgs_depth(trace, crs)
     feature = {
         "type": "Feature",
         "geometry": {
@@ -244,6 +252,7 @@ def point_plane(point: sources.Point) -> sources.Plane:
         point.width,
         strike=point.strike,
         **dip_direction,
+        crs=point.crs,
     )
 
 
@@ -380,7 +389,8 @@ def build_rupture(
     rupture_generation : RuptureGenerationConfig
         The generator's own tables, passed through, its segments too.
     geometries : dict of str to sources.Plane or sources.Fault
-        The faults, by name, which place the hypocentre at depth.
+        The faults, by name, which place the hypocentre at depth. Their CRS, the
+        realisation's, is the rupture file's.
     rupture_propagation : RupturePropagationConfig
         Supplies the hypocentre and the causality tree.
     magnitudes : Magnitudes
@@ -440,7 +450,9 @@ def build_rupture(
         "seed": seeds.genslip_seed,
         "geometry": {
             "path": str(geometry_path),
-            "crs": f"EPSG:{NZTM_EPSG}",
+            "crs": realisation_crs.crs_to_string(
+                source_crs.check_same_crs(*geometries.values())
+            ),
             "spacing_km": rupture_generation.spacing_km,
         },
         "hypocentre": {
@@ -615,7 +627,7 @@ def write_rupture_input(
 
 
 def nzcvm_query(
-    settings: NZCVMSettings, east_north_m: np.ndarray
+    settings: NZCVMSettings, crs: pyproj.CRS, east_north_m: np.ndarray
 ) -> velocity_model.PointQuery:
     """Load the NZCVM layers around some positions, to query at points.
 
@@ -627,9 +639,11 @@ def nzcvm_query(
     ----------
     settings : NZCVMSettings
         The realisation's NZCVM settings.
+    crs : pyproj.CRS
+        The realisation's CRS, which the positions and every later query are in.
     east_north_m : np.ndarray
-        NZTM positions, ``(n, 2)``, easting and northing in metres, that every later
-        query lies within 1 km of.
+        Positions, ``(n, 2)``, easting and northing in metres in `crs`, that every
+        later query lies within 1 km of.
 
     Returns
     -------
@@ -638,6 +652,7 @@ def nzcvm_query(
     """
     return velocity_model.point_query(
         settings,
+        crs,
         shapely.MultiPoint(east_north_m).convex_hull.buffer(1000.0),
         exclude=(BackusAveragedLayerConfig,),
         below_ground=True,
@@ -653,12 +668,13 @@ def nzcvm_medium(query: velocity_model.PointQuery) -> Medium:
     Parameters
     ----------
     query : PointQuery
-        The velocity model, in NZTM metres and NZCVM's units.
+        The velocity model, in metres in the realisation's CRS and NZCVM's units.
 
     Returns
     -------
     Medium
-        Shear speed (km/s) and density (g/cm^3) at chart positions (NZTM km).
+        Shear speed (km/s) and density (g/cm^3) at chart positions (km in the
+        realisation's CRS).
     """
     cache: dict[str, np.ndarray] = {}
 
@@ -710,7 +726,9 @@ def generate_rupture(realisation_ffp: Path, fields_ffp: Path) -> None:
     # states is read nowhere and the draw reads only NZCVM.
     drawn = generate(
         scenario.realisation,
-        nzcvm_medium(nzcvm_query(settings, np.concatenate(nodes_km) * 1000.0)),
+        nzcvm_medium(
+            nzcvm_query(settings, metadata.crs, np.concatenate(nodes_km) * 1000.0)
+        ),
         scenario.sources,
         scenario.model,
         seed=scenario.seed,

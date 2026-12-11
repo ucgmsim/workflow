@@ -4,6 +4,8 @@ Description
 -----------
 Find a suitable simulation domain, estimating a rupture radius that captures significant ground motion, and the time the simulation should run for to capture this ground motion.
 
+The domain is found in the realisation's CRS (`metadata.crs`), the CRS of its sources. It reaches over land only, and the land mask is New Zealand's (`workflow.utils.get_nz_outline_polygon`, in EPSG:2193), so a realisation in another CRS is refused here.
+
 Inputs
 ------
 A realisation file containing a metadata configuration, source definitions and rupture propagation information.
@@ -40,8 +42,10 @@ import typer
 import gm_models
 from gm_models.constants import TectType
 from qcore import cli
+from source_modelling import crs as source_crs
 from source_modelling import magnitude_scaling, moment, sources
 from workflow import bounding_box, log_utils, realisations, sw4, utils
+from workflow import crs as realisation_crs
 from workflow.bounding_box import BoundingBox
 from workflow.realisations import (
     DomainParameters,
@@ -489,7 +493,7 @@ def estimate_domain(
     rrups : dict[str, float]
         The rrups for each source.
     nz_outline : Geometry
-        The NZ outline polygon.
+        The NZ outline polygon, (easting, northing) in the sources' CRS.
     fault_buffer : float
         Buffer width (km) around sources in rupture. Domain edge is
         guaranteed not be within this distance from any source.
@@ -498,8 +502,10 @@ def estimate_domain(
     -------
     BoundingBox
         The smallest domain containing the sources and areas within
-        the estimated surface distance for the given magnitudes.
+        the estimated surface distance for the given magnitudes, in the
+        sources' CRS.
     """
+    crs = source_crs.check_same_crs(*source_config.source_geometries.values())
     # This polygon includes all the faults corners + a variable
     # (default 2km) fault buffer. This polygon must be included in the
     # domain.
@@ -522,6 +528,7 @@ def estimate_domain(
         must_include=fault_buffer_polygons,
         may_include=rrup_bounding_polygons,
         mask=nz_outline,  # ty: ignore[invalid-argument-type]
+        crs=crs,
     )
     return model_domain
 
@@ -577,7 +584,22 @@ def generate_domain(
     DomainParameters
         An object containing the computed model domain (bounding box),
         the maximum simulation depth, and the estimated simulation duration.
+
+    Raises
+    ------
+    ValueError
+        If the sources are not in the CRS of the New Zealand land mask
+        (EPSG:2193), or the domain reaches where that CRS distorts lengths
+        (see `workflow.crs.check_coverage`).
     """
+    crs = source_crs.check_same_crs(*source_config.source_geometries.values())
+    if crs != utils.NZ_OUTLINE_CRS:
+        raise ValueError(
+            f"The realisation is in {realisation_crs.describe(crs)}, and domain"
+            " generation reaches over land with the New Zealand land mask, which is"
+            f" in {realisation_crs.describe(utils.NZ_OUTLINE_CRS)}. A land mask for"
+            " other regions is not available yet."
+        )
 
     rupture_context = rupture_context_from(magnitudes, rakes, velocity_model_parameters)
 
@@ -592,6 +614,8 @@ def generate_domain(
         rupture_context, model_domain, source_config.source_geometries.values()
     )
     depth = domain_max_depth(source_config, magnitudes)
+    # The simulations grid the whole domain in the CRS, not only the sources.
+    realisation_crs.check_coverage(crs, model_domain.corners, "the domain's corners")
 
     domain_parameters = DomainParameters(
         domain=model_domain,

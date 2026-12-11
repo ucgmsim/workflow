@@ -52,7 +52,8 @@ import scipy as sp
 import typer
 from scipy.sparse import csr_array
 
-from qcore import cli, coordinates
+from qcore import cli
+from source_modelling import crs as source_crs
 from source_modelling import gsf, moment, rupture_propagation, srf
 from source_modelling.sources import Fault, IsSource, Point
 from workflow import log_utils, realisations, utils
@@ -229,6 +230,8 @@ def stitch_srf_files(
     )
 
     srf_file_map: dict[str, srf.SrfFile] = {}
+    # Jump distances are straight lines in the faults' CRS, the realisation's.
+    crs = source_crs.check_same_crs(*faults.values())
 
     def compute_rupture_delay(
         tinit: float, parent_coordinates: np.ndarray, child_coordinates: np.ndarray
@@ -255,8 +258,9 @@ def stitch_srf_files(
             The delay for the child SRF.
         """
         jump_distance_km = (
-            coordinates.distance_between_wgs_depth_coordinates(
-                parent_coordinates, child_coordinates
+            np.linalg.norm(
+                source_crs.wgs_depth_to_projected(child_coordinates, crs)
+                - source_crs.wgs_depth_to_projected(parent_coordinates, crs)
             )
             / 1000
         )
@@ -276,7 +280,7 @@ def stitch_srf_files(
             fault_name
         )
         fault_srf_path = output_directory / "srf" / f"{normalise_name(fault_name)}.srf"
-        fault_srf = srf.read_srf(fault_srf_path)
+        fault_srf = srf.read_srf(fault_srf_path, crs=crs)
 
         if parent_fault_name:
             jump_point = rupture_propagation_config.jump_points[fault_name]
@@ -300,10 +304,14 @@ def stitch_srf_files(
 
             jump_index = int(
                 np.argmin(
-                    coordinates.distance_between_wgs_depth_coordinates(
-                        parent_srf.points[["lat", "lon", "dep"]].to_numpy()
-                        * np.array([1, 1, 1000]),
-                        parent_coordinates,
+                    np.linalg.norm(
+                        source_crs.wgs_depth_to_projected(
+                            parent_srf.points[["lat", "lon", "dep"]].to_numpy()
+                            * np.array([1, 1, 1000]),
+                            crs,
+                        )
+                        - source_crs.wgs_depth_to_projected(parent_coordinates, crs),
+                        axis=1,
                     )
                 )
             )
@@ -351,6 +359,7 @@ def stitch_srf_files(
         header=pd.concat([fault_srf.header for fault_srf in srf_file_map.values()]),
         points=pd.concat([fault_srf.points for fault_srf in srf_file_map.values()]),
         slipt1_array=combined_slipt_array,
+        crs=crs,
     )
 
     # Write the combined SRF file

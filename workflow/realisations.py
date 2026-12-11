@@ -6,6 +6,13 @@ done directly with the schema. More complicated input checking (for
 example, that the rupture propagation defines a tree with one root
 node) should be done outside this module. This is to avoid having this
 module become an "everything" module.
+
+A realisation has one projected CRS, `RealisationMetadata.crs` (EPSG:2193,
+NZTM2000, for New Zealand; see `workflow.crs`). The file keeps every position
+in latitude and longitude. The sections with projected geometry, the sources
+and the domain, are projected into the CRS when they are read
+(`RealisationConfiguration.read_from_realisation` hands it to their
+`from_dict`).
 """
 
 import dataclasses
@@ -23,19 +30,23 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+import pyproj
 from nzcvm.coordinates import Coordinate
 from schema import Schema
 
 from gm_models.constants import TectType
 from IM import im_calculation
 from site_calculation.backarc import BackarcModel
+from source_modelling import crs as source_crs
 from source_modelling import moment, sources
 from source_modelling.magnitude_scaling import BoldM
 from source_modelling.rupture_propagation import JumpPair
 from source_modelling.sources import IsSource
+from workflow import crs as realisation_crs
 from workflow import defaults, schemas, utils
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
+from workflow.schemas import REALISATION_FORMAT_VERSION
 
 if TYPE_CHECKING:
     from nzcvm.config.grids.terrain import Decay
@@ -84,6 +95,65 @@ class RealisationParseError(Exception):
     """Realisation JSON parse error."""
 
 
+def _crs_of(realisation_config: dict[str, Any]) -> pyproj.CRS:
+    """The CRS of a realisation, from its metadata.
+
+    Parameters
+    ----------
+    realisation_config : dict[str, Any]
+        The whole realisation, as read from its file.
+
+    Returns
+    -------
+    pyproj.CRS
+        `RealisationMetadata.crs`.
+
+    Raises
+    ------
+    RealisationParseError
+        If the realisation has no metadata, or its metadata is from an older
+        realisation format without a CRS.
+    """
+    if RealisationMetadata._config_key not in realisation_config:
+        raise RealisationParseError(
+            "No metadata in realisation configuration, and the realisation's"
+            " CRS is in its metadata"
+        )
+    return RealisationMetadata.from_dict(
+        realisation_config[RealisationMetadata._config_key]
+    ).crs
+
+
+def _require_crs(
+    config: type["RealisationConfiguration"], crs: pyproj.CRS | None
+) -> pyproj.CRS:
+    """Return the CRS a projected section was given, or raise if it was not.
+
+    Parameters
+    ----------
+    config : type[RealisationConfiguration]
+        The section's configuration class.
+    crs : pyproj.CRS or None
+        The CRS passed to its `from_dict`.
+
+    Returns
+    -------
+    pyproj.CRS
+        `crs`.
+
+    Raises
+    ------
+    ValueError
+        If `crs` is None.
+    """
+    if crs is None:
+        raise ValueError(
+            f"The {config._config_key} section is projected in the realisation's"
+            " CRS, which was not given."
+        )
+    return crs
+
+
 def path_serialiser(obj: Any) -> str:
     """Serialise `Path` values, which `json` does not handle natively.
 
@@ -115,6 +185,19 @@ class RealisationConfiguration(ABC):
     """The configuration key to save and load from in the realisation."""
     _schema: ClassVar[Schema]
     """The reference schema to validate against when reading from a realisation."""
+    _projected: ClassVar[bool] = False
+    """Whether the section holds geometry projected in the realisation's CRS,
+    which `read_from_realisation` then passes to `from_dict`."""
+
+    def projected_crs(self) -> pyproj.CRS | None:
+        """The CRS the section's geometry is projected in, if it has any.
+
+        Returns
+        -------
+        pyproj.CRS or None
+            The CRS, or None for a section without projected geometry.
+        """
+        return None
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -128,13 +211,16 @@ class RealisationConfiguration(ABC):
         return dataclasses.asdict(self)
 
     @classmethod
-    def from_dict(cls, config: Any) -> Self:
+    def from_dict(cls, config: Any, crs: pyproj.CRS | None = None) -> Self:
         """Load configuration from its dictionary form, validating it against the schema.
 
         Parameters
         ----------
         config : Any
             The configuration section, as stored in a realisation.
+        crs : pyproj.CRS, optional
+            The realisation's CRS. Only a section with projected geometry
+            (`_projected`) uses it, and needs it.
 
         Returns
         -------
@@ -173,7 +259,10 @@ class RealisationConfiguration(ABC):
                 raise RealisationParseError(
                     f"No {cls._config_key} in realisation configuration"
                 )
-        return cls.from_dict(realisation_config[cls._config_key])
+        section = realisation_config[cls._config_key]
+        if cls._projected:
+            return cls.from_dict(section, crs=_crs_of(realisation_config))
+        return cls.from_dict(section)
 
     @classmethod
     def read_from_defaults(cls, defaults_version: DefaultsVersion) -> Self:
@@ -264,6 +353,19 @@ class RealisationConfiguration(ABC):
                 realisation_ffp, "r", encoding="utf-8"
             ) as realisation_file_handle:
                 realisation_configuration = json.load(realisation_file_handle)
+        section_crs = self.projected_crs()
+        metadata = realisation_configuration.get("metadata")
+        if section_crs is not None and isinstance(metadata, dict) and "crs" in metadata:
+            # The section is stored in latitude and longitude, and read back in
+            # the realisation's CRS: in another CRS it would read back as other
+            # shapes.
+            stored_crs = realisation_crs.parse_crs(metadata["crs"])
+            if section_crs != stored_crs:
+                raise ValueError(
+                    f"The {self._config_key} section is in"
+                    f" {realisation_crs.describe(section_crs)}, but the realisation"
+                    f" is in {realisation_crs.describe(stored_crs)}."
+                )
         realisation_configuration.update({self._config_key: self.to_dict()})
         with open(realisation_ffp, "w", encoding="utf-8") as realisation_file_handle:
             json.dump(
@@ -487,9 +589,49 @@ class SourceConfig(RealisationConfiguration):
 
     _config_key: ClassVar[str] = "sources"
     _schema: ClassVar[Schema] = schemas.SOURCE_SCHEMA
+    _projected: ClassVar[bool] = True
 
     source_geometries: dict[str, IsSource]
-    """Dictionary mapping source names to their definitions."""
+    """Dictionary mapping source names to their definitions, in the realisation's CRS."""
+
+    @classmethod
+    def from_dict(cls, config: Any, crs: pyproj.CRS | None = None) -> Self:
+        """Load the sources from their dictionary form, in the realisation's CRS.
+
+        Parameters
+        ----------
+        config : Any
+            The configuration section, as stored in a realisation.
+        crs : pyproj.CRS
+            The realisation's CRS, which the sources are projected into.
+
+        Returns
+        -------
+        SourceConfig
+            The validated sources.
+        """
+        crs = _require_crs(cls, crs)
+        builders = cls._schema.validate(config)["source_geometries"]
+        return cls(
+            source_geometries={name: build(crs=crs) for name, build in builders.items()}
+        )
+
+    def projected_crs(self) -> pyproj.CRS | None:
+        """The CRS the sources are projected in.
+
+        Returns
+        -------
+        pyproj.CRS or None
+            The sources' CRS, or None when there are no sources.
+
+        Raises
+        ------
+        ValueError
+            If the sources are in different CRSs.
+        """
+        if not self.source_geometries:
+            return None
+        return source_crs.check_same_crs(*self.source_geometries.values())
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -1072,13 +1214,24 @@ class DomainParameters(RealisationConfiguration):
 
     _config_key: ClassVar[str] = "domain"
     _schema: ClassVar[Schema] = schemas.DOMAIN_SCHEMA
+    _projected: ClassVar[bool] = True
 
     domain: BoundingBox
-    """The bounding box for the domain."""
+    """The bounding box for the domain, in the realisation's CRS."""
     depth: float
     """The depth of the domain (in kilometres)."""
     duration: float
     """The simulation duration (in seconds)."""
+
+    def projected_crs(self) -> pyproj.CRS:
+        """The CRS the domain is projected in.
+
+        Returns
+        -------
+        pyproj.CRS
+            The domain's CRS.
+        """
+        return self.domain.crs
 
     def nx(self, resolution: float) -> int:
         """Calculate the number of point in the x-direction in the simulation domain.
@@ -1127,6 +1280,26 @@ class DomainParameters(RealisationConfiguration):
             The number of points in the z-direction in the simulation domain.
         """
         return int((self.depth / resolution) + 0.5)
+
+    @classmethod
+    def from_dict(cls, config: Any, crs: pyproj.CRS | None = None) -> Self:
+        """Load the domain from its dictionary form, in the realisation's CRS.
+
+        Parameters
+        ----------
+        config : Any
+            The configuration section, as stored in a realisation.
+        crs : pyproj.CRS
+            The realisation's CRS, which the domain is projected into.
+
+        Returns
+        -------
+        DomainParameters
+            The validated domain.
+        """
+        crs = _require_crs(cls, crs)
+        parameters = cls._schema.validate(config)
+        return cls(**parameters | {"domain": parameters["domain"](crs=crs)})
 
     def to_dict(self) -> dict:
         """
@@ -1368,7 +1541,7 @@ class RealisationMetadata(RealisationConfiguration):
     name: str
     """The name of the realisation."""
     version: str
-    """The version of the realisation format (currently supports version "1")."""
+    """The version of the realisation format (`schemas.REALISATION_FORMAT_VERSION`)."""
     defaults_version: DefaultsVersion
     """The version of the scientific defaults to use."""
     tag: str | None = None
@@ -1377,6 +1550,41 @@ class RealisationMetadata(RealisationConfiguration):
     event_time: datetime.datetime | None = None
     """The (timezone-aware) origin time of the event. When set, the LF, HF and
     BB waveform time axes are timestamps rather than seconds from the origin."""
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS
+    """The projected CRS of the realisation (see `workflow.crs`). Its sources
+    and domain are projected into it, and its simulations are gridded in it.
+    EPSG:2193 (NZTM2000) for New Zealand."""
+
+    @classmethod
+    def from_dict(cls, config: Any, crs: pyproj.CRS | None = None) -> Self:
+        """Load the metadata from its dictionary form, validating it against the schema.
+
+        Parameters
+        ----------
+        config : Any
+            The metadata section, as stored in a realisation.
+        crs : pyproj.CRS, optional
+            Ignored: the metadata holds the realisation's CRS.
+
+        Returns
+        -------
+        RealisationMetadata
+            The validated metadata.
+
+        Raises
+        ------
+        RealisationParseError
+            If the realisation is in an older format, which `migrate` updates.
+        """
+        version = config.get("version") if isinstance(config, dict) else None
+        if version is not None and version != REALISATION_FORMAT_VERSION:
+            raise RealisationParseError(
+                f"The realisation is in format version {version}, and this workflow"
+                f" reads version {REALISATION_FORMAT_VERSION}. Run `migrate"
+                " REALISATION_FFP DEFAULTS_VERSION` to update it (version 2 adds"
+                " metadata.crs, EPSG:2193 for an existing realisation)."
+            )
+        return cls(**cls._schema.validate(config))
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -1390,6 +1598,7 @@ class RealisationMetadata(RealisationConfiguration):
         config_dict = dataclasses.asdict(self)
         if self.event_time is not None:
             config_dict["event_time"] = self.event_time.isoformat()
+        config_dict["crs"] = realisation_crs.crs_to_string(self.crs)
         return config_dict
 
 

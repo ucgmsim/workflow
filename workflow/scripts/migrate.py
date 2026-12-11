@@ -1,10 +1,11 @@
 """Migrate realisations to a new defaults version.
 
 Each realisation is migrated in memory and written at most once, after
-the user has approved the changes. Missing keys are filled in, values
-that differ from the new defaults can be updated key by key, unknown
-keys can be trimmed, and every section present in the realisation is
-checked against its schema.
+the user has approved the changes. A realisation in an older realisation
+format is first brought up to the current format (see `_migrate_format`).
+Missing keys are filled in, values that differ from the new defaults can
+be updated key by key, unknown keys can be trimmed, and every section
+present in the realisation is checked against its schema.
 """
 
 import copy
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Annotated, Any, TypeGuard
 
 import parse
+import pyproj
 import questionary
 import schema
 import typer
@@ -33,9 +35,11 @@ from rich.padding import Padding
 from rich.text import Text
 
 from qcore import cli
-from workflow import realisations, utils
+from workflow import crs as realisation_crs
+from workflow import realisations, sw4, utils
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import Seeds
+from workflow.schemas import REALISATION_FORMAT_VERSION
 
 app = typer.Typer()
 copy_app = typer.Typer()
@@ -509,7 +513,7 @@ def _extract_error(name: str, error: schema.SchemaError) -> tuple[str, list[KeyP
 
 
 def _validate_section(
-    config: _ConfigType, section: Any, prompter: Prompter
+    config: _ConfigType, section: Any, prompter: Prompter, crs: pyproj.CRS | None = None
 ) -> tuple[list[str], list[str]]:
     """Check a section loads, offering to remove unknown keys until it does.
 
@@ -521,6 +525,9 @@ def _validate_section(
         The section to check. Unknown keys are removed in place.
     prompter : _Prompter
         Asks whether to remove unknown keys.
+    crs : pyproj.CRS, optional
+        The realisation's CRS, which the sections with projected geometry
+        (sources and domain) load in.
 
     Returns
     -------
@@ -533,7 +540,7 @@ def _validate_section(
     changes = []
     while True:
         try:
-            config.from_dict(copy.deepcopy(section))
+            config.from_dict(copy.deepcopy(section), crs=crs)
             return changes, []
         except schema.SchemaError as schema_error:
             message, unknown_keys = _extract_error(key, schema_error)
@@ -644,6 +651,74 @@ class MigrationResult:
         return self.migrated != self.original
 
 
+_FORMAT_1_CRS = "EPSG:2193"
+"""The CRS every realisation in format version 1 is in: the workflow assumed
+NZTM2000 throughout before the CRS was stored."""
+
+
+def _migrate_format(data: dict[str, Any]) -> list[str]:
+    """Bring a realisation up to the current realisation format, in place.
+
+    Version 1 to 2: the realisation gains its CRS, `metadata.crs`, which is
+    EPSG:2193 (NZTM2000), the CRS version 1 assumed everywhere. The SW4
+    `grid` command loses its projection parameters (`proj`, `ellps`,
+    `lon_p` and so on), which `create-sw4-input` now derives from the CRS.
+
+    The changes are not optional: without them the realisation does not
+    load. They are written only with the rest of the migration, after
+    approval.
+
+    Parameters
+    ----------
+    data : dict[str, Any]
+        The realisation. Its `metadata` section must be a dictionary.
+
+    Returns
+    -------
+    list[str]
+        Descriptions of the changes made.
+
+    Raises
+    ------
+    ValueError
+        If the realisation is in a format version this package does not know.
+    """
+    metadata = data["metadata"]
+    version = metadata.get("version")
+    if version == REALISATION_FORMAT_VERSION:
+        return []
+    if version != "1":
+        raise ValueError(
+            f"Unknown realisation format version {version!r}; this workflow reads"
+            f" version {REALISATION_FORMAT_VERSION}."
+        )
+    changes = []
+    if "crs" not in metadata:
+        metadata["crs"] = _FORMAT_1_CRS
+        changes.append(f"metadata: added crs {_FORMAT_1_CRS}")
+    commands = data.get("sw4", {}).get("commands", [])
+    for command in commands if isinstance(commands, list) else []:
+        # A malformed command is left for the schema check to report.
+        if not isinstance(command, dict) or command.get("name") != "grid":
+            continue
+        parameters = command.get("parameters")
+        if not isinstance(parameters, dict):
+            continue
+        removed = {
+            key: parameters.pop(key)
+            for key in list(parameters)
+            if key in sw4.GRID_PROJECTION_KEYS
+        }
+        if removed:
+            changes.append(
+                f"sw4: removed the grid projection {removed}, now derived from"
+                f" metadata.crs ({metadata['crs']})"
+            )
+    metadata["version"] = REALISATION_FORMAT_VERSION
+    changes.append(f"version: 1 -> {REALISATION_FORMAT_VERSION}")
+    return changes
+
+
 def _migrate(
     realisation: Path,
     defaults_version: DefaultsVersion,
@@ -669,6 +744,13 @@ def _migrate(
     data = copy.deepcopy(result.original)
     result.migrated = data
 
+    try:
+        result.changes.extend(_migrate_format(data))
+        crs = realisation_crs.parse_crs(data["metadata"]["crs"])
+    except (ValueError, KeyError, TypeError) as error:
+        result.errors.append(f"Error in metadata: {error}")
+        crs = None
+
     old_version = metadata.get("defaults_version")
     new_defaults = _default_sections(defaults_version)
 
@@ -681,7 +763,7 @@ def _migrate(
         if key in new_defaults:
             result.changes.extend(_fill_section(key, data, new_defaults[key], prompter))
         if key in data:
-            changes, errors = _validate_section(config, data[key], prompter)
+            changes, errors = _validate_section(config, data[key], prompter, crs)
             result.changes.extend(changes)
             result.errors.extend(errors)
 
