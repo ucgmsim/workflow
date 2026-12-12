@@ -1770,21 +1770,15 @@ wheels = [
 
 [[package]]
 name = "nshmdb"
-version = "2026.10.2"
-source = { registry = "https://pypi.org/simple" }
+version = "2026.10.3.dev15+g5489cad63"
+source = { git = "https://github.com/ucgmsim/NSHM2022DB?branch=i18n%2F45-source-modelling-crs#5489cad63e02b4606d3e842f6eee721c8c328bf9" }
 dependencies = [
     { name = "numpy" },
     { name = "pandas" },
-    { name = "pyproj" },
     { name = "qcore-utils", extra = ["cli"] },
     { name = "requests" },
-    { name = "shapely" },
     { name = "source-modelling" },
     { name = "typer" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/43/04/68c6992649e66f492015ce85b68517fb5a06b0d09bfba486c6b059037a74/nshmdb-2026.10.2.tar.gz", hash = "sha256:f638558db2902d3be8c5bde63734459c33e0f54c9f917193ccb053a9e5af9a66", size = 149966, upload-time = "2026-11-04T00:52:38.825Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/07/5bba600a9e866d5e6e662e8be6513ea57cd79054bc8d46d10fc804b58170/nshmdb-2026.10.2-py3-none-any.whl", hash = "sha256:58bd2aef91c885847b77e5657f5420e3170b80e1fb4cd3a0a916c0676569e40a", size = 20910, upload-time = "2026-11-04T00:52:37.479Z" },
 ]
 
 [[package]]
@@ -3476,7 +3470,7 @@ requires-dist = [
     { name = "hypothesis", extras = ["numpy"], marker = "extra == 'test'", specifier = ">=6.0.0" },
     { name = "im-calculation", specifier = ">=2026.11.2" },
     { name = "npdlint", marker = "extra == 'dev'" },
-    { name = "nshmdb", specifier = ">=2026.10.2" },
+    { name = "nshmdb", git = "https://github.com/ucgmsim/NSHM2022DB?branch=i18n%2F45-source-modelling-crs" },
     { name = "numpy" },
     { name = "nzcvm", specifier = ">=2026.12.2" },
     { name = "pandas", extras = ["hdf5", "parquet"] },
