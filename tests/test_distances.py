@@ -4,25 +4,28 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from qcore import coordinates
+from source_modelling import crs as source_crs
 from source_modelling import sources
 from workflow import distances, realisations
 from workflow.scripts import im_calc
 
 
 def test_calculate_distances_reports_rx_ry_ry0_in_km() -> None:
-    # A vertical, north-striking 20 km plane centred on the origin (NZTM),
-    # with one station 10 km east of the centroid and one 30 km north.
-    centroid_nztm = np.array([5_180_000.0, 1_570_000.0, 5_000.0])
+    # A vertical, grid-north-striking 20 km plane (EPSG:2193, easting and
+    # northing), with one station 10 km east of the centroid and one 30 km north.
+    crs = source_crs.DEFAULT_CRS
+    centroid = np.array([1_570_000.0, 5_180_000.0, 5_000.0])
     plane = sources.Plane.from_centroid_strike_dip(
-        coordinates.nztm_to_wgs_depth(centroid_nztm),
+        source_crs.projected_to_wgs_depth(centroid, crs),
         dip=90.0,
         length=20.0,
         width=10.0,
-        strike_nztm=0.0,
+        strike_grid=0.0,
+        crs=crs,
     )
-    stations_nztm = centroid_nztm[:2] + np.array([[0.0, 10_000.0], [30_000.0, 0.0]])
-    stations = coordinates.nztm_to_wgs_depth(stations_nztm)
+    stations = source_crs.projected_to_wgs_depth(
+        centroid[:2] + np.array([[10_000.0, 0.0], [0.0, 30_000.0]]), crs
+    )
     broadband = xr.Dataset(
         coords={
             "station": ["EAST", "NRTH"],
@@ -33,7 +36,7 @@ def test_calculate_distances_reports_rx_ry_ry0_in_km() -> None:
 
     result = distances.calculate_distances(
         realisations.SourceConfig(source_geometries={"plane": plane}),
-        np.array([*coordinates.nztm_to_wgs_depth(centroid_nztm[:2]), 5.0]),
+        np.array([*source_crs.projected_to_wgs_depth(centroid[:2], crs), 5.0]),
         broadband,
     )
 

@@ -598,6 +598,7 @@ def test_fields_carry_the_velocity_model_and_each_source(
     assert np.median(ground) < -50.0  # inland and above sea level, so it matters
     expected = velocity_model.point_query(
         nzcvm_settings,
+        source_crs.DEFAULT_CRS,
         shapely.MultiPoint(np.c_[easting, northing]).convex_hull.buffer(1000.0),
         exclude=(BackusAveragedLayerConfig,),
     )(easting, northing, ground + depth)

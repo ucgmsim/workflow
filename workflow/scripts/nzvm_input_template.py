@@ -42,7 +42,6 @@ from enum import StrEnum, auto
 from pathlib import Path
 from typing import Annotated
 
-import pyproj
 import typer
 from nzcvm.config import VelocityModelConfig
 from nzcvm.config.grids.emod3d import EMOD3DGrid
@@ -126,7 +125,7 @@ def _sw4_grid(
         orientation=Model(
             origin_lon=origin_lon,
             origin_lat=origin_lat,
-            crs=pyproj.CRS(velocity_model.NZTM_EPSG),
+            crs=domain.crs,
             azimuth=domain.great_circle_bearing,
         ),
         surface=nzcvm_settings.surface,
@@ -172,7 +171,7 @@ def _emod3d_grid(
         orientation=Model(
             origin_lon=origin_lon,
             origin_lat=origin_lat,
-            crs=pyproj.CRS(velocity_model.NZTM_EPSG),
+            crs=domain.crs,
             azimuth=domain.great_circle_bearing,
         ),
         decay=EMOD3D_DECAYS[topo_type],

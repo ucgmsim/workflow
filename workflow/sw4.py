@@ -7,6 +7,8 @@ valid ground motion.
 
 import math
 
+import numpy as np
+
 from workflow.realisations import (
     DomainParameters,
     Refinements,
@@ -40,6 +42,28 @@ SUPERGRID_DEPTH_COORDINATES = {
 }
 """Map from SW4's per-station supergrid-depth datasets (metres and grid points)
 to the station coordinates `lf-to-xarray` writes and `im-calc` reads."""
+
+
+def grid_axes(azimuth: float) -> np.ndarray:
+    """The axes of an SW4 grid (or sfile), in (easting, northing).
+
+    SW4's azimuth is the clockwise angle from grid north to the grid's x
+    (first) axis.
+
+    Parameters
+    ----------
+    azimuth : float
+        The grid's azimuth, in degrees.
+
+    Returns
+    -------
+    np.ndarray
+        The unit x and y axes, as rows: shape (2, 2).
+    """
+    radians = np.radians(azimuth)
+    return np.array(
+        [[np.sin(radians), np.cos(radians)], [np.cos(radians), -np.sin(radians)]]
+    )
 
 
 def supergrid_width(sw4_params: SW4Parameters, coarsest_resolution: float) -> float:

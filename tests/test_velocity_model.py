@@ -11,11 +11,12 @@ from nzcvm.config.layers.offshore import OffshoreBasinConfig
 from nzcvm.models.surface import Surface
 
 from workflow import velocity_model
+from workflow.crs import DEFAULT_CRS
 from workflow.realisations import NZCVMSettings
 
 # Inland in NZCVM's synthetic world, west of its coastline.
 EASTING, NORTHING = pyproj.Transformer.from_crs(
-    4326, velocity_model.NZTM_EPSG, always_xy=True
+    4326, DEFAULT_CRS, always_xy=True
 ).transform(172.2, -43.6)
 
 
@@ -24,6 +25,7 @@ def query(nzcvm_settings: NZCVMSettings) -> velocity_model.PointQuery:
     """The default layers, less Backus averaging, around the inland point."""
     return velocity_model.point_query(
         nzcvm_settings,
+        DEFAULT_CRS,
         shapely.Point(EASTING, NORTHING).buffer(5000.0),
         exclude=(BackusAveragedLayerConfig,),
     )
@@ -91,6 +93,7 @@ def test_query_below_ground_hangs_from_the_topography(
     elevation."""
     below = velocity_model.point_query(
         nzcvm_settings,
+        DEFAULT_CRS,
         shapely.Point(EASTING, NORTHING).buffer(5000.0),
         exclude=(BackusAveragedLayerConfig,),
         below_ground=True,
