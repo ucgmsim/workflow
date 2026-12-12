@@ -16,6 +16,7 @@ import numpy as np
 import numpy.typing as npt
 import pyproj
 
+from source_modelling import crs as source_crs
 from workflow import crs as realisation_crs
 from workflow.realisations import (
     DomainParameters,
@@ -177,6 +178,28 @@ def grid_projection(crs: pyproj.CRS) -> dict[str, Any]:
     }
 
 
+def grid_axes(azimuth: float) -> np.ndarray:
+    """The axes of an SW4 grid (or sfile), in (easting, northing).
+
+    SW4's azimuth is the clockwise angle from grid north to the grid's x
+    (first) axis.
+
+    Parameters
+    ----------
+    azimuth : float
+        The grid's azimuth, in degrees.
+
+    Returns
+    -------
+    np.ndarray
+        The unit x and y axes, as rows: shape (2, 2).
+    """
+    radians = np.radians(azimuth)
+    return np.array(
+        [[np.sin(radians), np.cos(radians)], [np.cos(radians), -np.sin(radians)]]
+    )
+
+
 def check_grid_projection(
     crs: pyproj.CRS, projection: dict[str, Any], lat_lon: npt.ArrayLike
 ) -> None:
@@ -213,11 +236,8 @@ def check_grid_projection(
     sw4_transformer = pyproj.Transformer.from_crs(
         SW4_GEOGRAPHIC_CRS, sw4_definition, always_xy=True
     )
-    crs_transformer = pyproj.Transformer.from_crs(
-        realisation_crs.WGS84, crs, always_xy=True
-    )
     sw4_xy = np.column_stack(sw4_transformer.transform(points[:, 1], points[:, 0]))
-    crs_xy = np.column_stack(crs_transformer.transform(points[:, 1], points[:, 0]))
+    crs_xy = source_crs.wgs_depth_to_projected(points, crs)
     error = np.linalg.norm((sw4_xy - sw4_xy[0]) - (crs_xy - crs_xy[0]), axis=1).max()
     if not error <= GRID_PROJECTION_TOLERANCE_M:
         raise ValueError(

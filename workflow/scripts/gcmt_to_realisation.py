@@ -36,6 +36,7 @@ from typing import Annotated
 
 import numpy as np
 import pandas as pd
+import pyproj
 import typer
 
 from gm_models.constants import TectType
@@ -142,7 +143,9 @@ def gcmt_to_realisation(
             readable=True,
         ),
     ] = None,
-    crs: str = "EPSG:2193",
+    crs: Annotated[
+        pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
+    ] = realisation_crs.DEFAULT_CRS,
 ) -> None:
     """Generate a realisation from a GCMT solution.
 
@@ -182,16 +185,12 @@ def gcmt_to_realisation(
     solution_origin : Path | None
         If provided, use a supplied CSV of CMT solutions to lookup geometry.
         Must follow the format of the Geonet CMT solutions file.
-    crs : str
+    crs : pyproj.CRS
         The projected CRS the realisation is in (an authority code such as
         ``EPSG:32719``, a PROJ string or WKT). Defaults to EPSG:2193 (NZTM2000),
         for New Zealand. It must cover the source without distorting lengths
         by more than 1%; the error names a UTM zone that does.
     """
-    try:
-        realisation_projection = realisation_crs.parse_crs(crs)
-    except ValueError as error:
-        raise typer.BadParameter(str(error), param_hint="--crs") from error
     if (shypo is not None or dhypo is not None) and (
         lat_hypo is not None or lon_hypo is not None
     ):
@@ -283,7 +282,7 @@ def gcmt_to_realisation(
             strike=selected_nodal_plane.strike,
             dip=selected_nodal_plane.dip,
             dip_dir=dip_direction,
-            crs=realisation_projection,
+            crs=crs,
         )
 
     else:
@@ -293,7 +292,7 @@ def gcmt_to_realisation(
             length,
             width,
             strike=selected_nodal_plane.strike,
-            crs=realisation_projection,
+            crs=crs,
         )
 
         if plane.bounds[:, 2].min() < 0:
@@ -334,9 +333,7 @@ def gcmt_to_realisation(
         hypocentre = np.array([1 / 2, 1 / 2])
 
     source_config = SourceConfig(source_geometries={gcmt_event_id: source_geometry})
-    realisation_crs.check_sources(
-        realisation_projection, source_config.source_geometries.values()
-    )
+    realisation_crs.check_sources(crs, source_config.source_geometries.values())
     # A subduction source's own defaults, in the sections they change.
     source_sections = realisations.source_sections(
         defaults_version,
@@ -358,7 +355,7 @@ def gcmt_to_realisation(
         version=REALISATION_FORMAT_VERSION,
         defaults_version=defaults_version,
         tag="gcmt",
-        crs=realisation_projection,
+        crs=crs,
     )
 
     realisation_ffp.parent.mkdir(parents=True, exist_ok=True)

@@ -84,16 +84,12 @@ SFILE_FOOTPRINT_TOLERANCE_M = 1.0
 """How far, in metres, the SW4 grid may reach past the sfile's footprint."""
 
 
-def _azimuth_from_velocity_model(velocity_model: h5py.File) -> float:
-    """Extract the azimuth value from a velocity model HDF5 file."""
-    _, _, azimuth = velocity_model.attrs[sfile.ORIGIN_AZIM_ATTR]
-    return float(azimuth)
-
-
-def _origin_from_velocity_model(velocity_model: h5py.File) -> tuple[float, float]:
-    """Extract the (lat, lon) of the grid origin from a velocity model HDF5 file."""
-    lon, lat, _ = velocity_model.attrs[sfile.ORIGIN_AZIM_ATTR]
-    return float(lat), float(lon)
+def _origin_azimuth_from_velocity_model(
+    velocity_model: h5py.File,
+) -> tuple[tuple[float, float], float]:
+    """Extract the grid origin (lat, lon) and azimuth from a velocity model HDF5 file."""
+    lon, lat, azimuth = velocity_model.attrs[sfile.ORIGIN_AZIM_ATTR]
+    return (float(lat), float(lon)), float(azimuth)
 
 
 def _check_velocity_model_frame(
@@ -139,12 +135,7 @@ def _check_velocity_model_frame(
             " this realisation."
         )
     origin = source_crs.wgs_depth_to_projected(np.array(sfile_origin), domain.crs)
-    radians = np.radians(sfile_azimuth)
-    # The sfile's (north, east) axes, in (easting, northing).
-    axes = np.array(
-        [[np.sin(radians), np.cos(radians)], [np.cos(radians), -np.sin(radians)]]
-    )
-    along = (domain.bounds - origin) @ axes.T
+    along = (domain.bounds - origin) @ sw4.grid_axes(sfile_azimuth).T
     extent = np.array(sfile_footprint)
     tolerance = SFILE_FOOTPRINT_TOLERANCE_M
     if not np.all((along >= -tolerance) & (along <= extent + tolerance)):
@@ -483,8 +474,7 @@ def generate_sw4_input(
 
     with h5py.File(velocity_model, "r") as f:
         # The grid azimuth must match the velocity model's azimuth inside SW4.
-        azimuth = _azimuth_from_velocity_model(f)
-        sfile_origin = _origin_from_velocity_model(f)
+        sfile_origin, azimuth = _origin_azimuth_from_velocity_model(f)
         topography_height, sfile_zmax = _topography_height_from_velocity_model(f)
         sfile_x, sfile_y = _lateral_footprint_from_velocity_model(f)
 

@@ -68,7 +68,7 @@ import typer
 from qcore import cli
 from source_modelling import crs as source_crs
 from workflow import crs as realisation_crs
-from workflow import log_utils
+from workflow import log_utils, sw4
 
 app = typer.Typer()
 
@@ -1264,17 +1264,12 @@ def _describe_corners(
     # itself projects, which is a finding rather than a crash.
     """Report the geographic position of the model's four corners."""
     try:
-        easting, northing = source_crs.wgs_depth_to_projected(np.array([lat, lon]), crs)
-        # SW4 azimuth is the clockwise angle from north to the x-axis, so the x
-        # unit vector in (east, north) is (sin, cos) and y's is (cos, -sin).
-        sin_azimuth = np.sin(np.radians(azimuth))
-        cos_azimuth = np.cos(np.radians(azimuth))
         offsets = np.array([(0.0, 0.0), (x_m, 0.0), (0.0, y_m), (x_m, y_m)])
-        eastings = easting + offsets[:, 0] * sin_azimuth + offsets[:, 1] * cos_azimuth
-        northings = northing + offsets[:, 0] * cos_azimuth - offsets[:, 1] * sin_azimuth
-        corners = source_crs.projected_to_wgs_depth(
-            np.column_stack([eastings, northings]), crs
-        )
+        projected = source_crs.wgs_depth_to_projected(
+            np.array([lat, lon]), crs
+        ) + offsets @ sw4.grid_axes(azimuth)
+        eastings, northings = projected.T
+        corners = source_crs.projected_to_wgs_depth(projected, crs)
     except ValueError as exc:
         yield Finding.skip(
             f"cannot place the model corners geographically: {exc}", lon=lon, lat=lat
@@ -1450,7 +1445,9 @@ def validate_sfile(
     sfile: Annotated[Path, typer.Argument(exists=True, readable=True, dir_okay=False)],
     chunk_rows: Annotated[int, typer.Option(min=1)] = 20,
     verbose: bool = True,
-    crs: str = "EPSG:2193",
+    crs: Annotated[
+        pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
+    ] = realisation_crs.DEFAULT_CRS,
 ) -> None:
     """Check an SW4 sfile for issues, exiting non-zero if any are errors.
 
@@ -1463,7 +1460,7 @@ def validate_sfile(
         which do not fit in memory.
     verbose : bool
         Report measurements as well as problems.
-    crs : str
+    crs : pyproj.CRS
         The projected CRS the sfile was made in (the realisation's
         `metadata.crs`), in which the boundaries are reported.
 
@@ -1474,5 +1471,5 @@ def validate_sfile(
     """
     # Raised outside the logged call: a model that fails validation is an
     # expected outcome, not an exception worth a logged traceback.
-    if validate_path(sfile, chunk_rows, verbose, realisation_crs.parse_crs(crs)):
+    if validate_path(sfile, chunk_rows, verbose, crs):
         raise typer.Exit(code=1)

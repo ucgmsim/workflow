@@ -529,17 +529,22 @@ def test_remembered_selection_asks_again_for_new_keys(
     assert second.migrated["bb"]["fmax"] == 50.0
 
 
-def test_check_passes_for_rupture_generation_without_new_keys(tmp_path: Path) -> None:
-    """A section written before `propagation` and `reach` existed needs no migration."""
-    data = {
+def current_realisation(crs: str = "EPSG:2193") -> dict[str, Any]:
+    """A realisation in the current format on the current defaults."""
+    return {
         "metadata": {
             "name": "event",
-            "version": "2",
+            "version": schemas.REALISATION_FORMAT_VERSION,
             "defaults_version": str(NEW),
-            "crs": "EPSG:2193",
+            "crs": crs,
         },
         **copy.deepcopy(migrate._default_sections(NEW)),
     }
+
+
+def test_check_passes_for_rupture_generation_without_new_keys(tmp_path: Path) -> None:
+    """A section written before `propagation` and `reach` existed needs no migration."""
+    data = current_realisation()
     assert "propagation" not in data["rupture_generation"]
     assert "reach" not in data["rupture_generation"]["jump"]
     path = write(tmp_path / "realisation.json", data)
@@ -548,15 +553,7 @@ def test_check_passes_for_rupture_generation_without_new_keys(tmp_path: Path) ->
 
 def test_check_passes_for_rupture_generation_with_new_keys(tmp_path: Path) -> None:
     """Choosing a propagation and reach is not a difference from the defaults."""
-    data: dict[str, Any] = {
-        "metadata": {
-            "name": "event",
-            "version": "2",
-            "defaults_version": str(NEW),
-            "crs": "EPSG:2193",
-        },
-        **copy.deepcopy(migrate._default_sections(NEW)),
-    }
+    data = current_realisation()
     data["rupture_generation"]["propagation"] = "likeliest"
     data["rupture_generation"]["jump"]["reach"] = "reference"
     path = write(tmp_path / "realisation.json", data)
@@ -567,15 +564,7 @@ def test_check_passes_for_rupture_generation_with_new_keys(tmp_path: Path) -> No
 
 def test_check_passes_for_segment_tables(tmp_path: Path) -> None:
     """A source's own tables are not a difference from the defaults, which have none."""
-    data: dict[str, Any] = {
-        "metadata": {
-            "name": "event",
-            "version": "2",
-            "defaults_version": str(NEW),
-            "crs": "EPSG:2193",
-        },
-        **copy.deepcopy(migrate._default_sections(NEW)),
-    }
+    data = current_realisation()
     for config in realisations.source_sections(
         NEW, {"slab": defaults.source_overrides(NEW, "slab", 50.0)}
     ):
@@ -668,15 +657,7 @@ def test_check_fails_for_format_1(tmp_path: Path) -> None:
 )
 def test_new_realisation_keeps_its_crs(tmp_path: Path, crs: str) -> None:
     """A current realisation's CRS is not touched, whether a code or WKT."""
-    data = {
-        "metadata": {
-            "name": "event",
-            "version": schemas.REALISATION_FORMAT_VERSION,
-            "defaults_version": str(NEW),
-            "crs": crs,
-        },
-        **copy.deepcopy(migrate._default_sections(NEW)),
-    }
+    data = current_realisation(crs)
     path = write(tmp_path / "realisation.json", data)
     assert run_cli(path, "--check").exit_code == 0
     assert run_cli(path, "--yes").exit_code == 0

@@ -17,12 +17,13 @@ import pandas as pd
 import pyproj
 import pytest
 import shapely
-import typer
 import xarray as xr
+from typer.testing import CliRunner
 
 from rupture_generator.geometry import geometry_from_geojson
 from source_modelling import crs as source_crs
 from source_modelling import focal_mechanism, sources
+from workflow import crs as realisation_crs
 from workflow import distances, sw4, utils
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
@@ -75,7 +76,7 @@ def make_realisation(tmp_path: Path, crs: str) -> Path:
         nodal_plane=gcmt_to_realisation.NodalPlaneChoice.PLANE_1,
         tectonic_type=focal_mechanism.TectonicType.CRUSTAL,
         solution_origin=solutions,
-        crs=crs,
+        crs=realisation_crs.parse_crs(crs),
     )
     return realisation
 
@@ -87,8 +88,12 @@ def test_nztm_is_refused_for_chile(tmp_path: Path) -> None:
 
 
 def test_unreadable_crs_is_a_bad_parameter(tmp_path: Path) -> None:
-    with pytest.raises(typer.BadParameter):
-        make_realisation(tmp_path, "EPSG:4326")
+    result = CliRunner().invoke(
+        gcmt_to_realisation.app,
+        [EVENT, "26.7.1Hz", str(tmp_path / "realisation.json"), "--crs", "EPSG:4326"],
+    )
+    assert result.exit_code == 2
+    assert "Invalid value for '--crs'" in result.output
 
 
 def test_point_source_in_utm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -28,9 +28,6 @@ from source_modelling.sources import IsSource
 DEFAULT_CRS = source_crs.DEFAULT_CRS
 """pyproj.CRS: The CRS of New Zealand realisations, EPSG:2193 (NZTM2000)."""
 
-WGS84 = pyproj.CRS.from_epsg(4326)
-"""pyproj.CRS: WGS84, the CRS of every latitude and longitude in a realisation."""
-
 # `check_coverage` and its tolerances repeat `rupture_generator.geometry.crs`
 # rather than import it. Every stage imports this module through
 # `workflow.realisations`, and importing `rupture_generator` (its sampling
@@ -191,18 +188,26 @@ def check_coverage(crs: pyproj.CRS, lat_lon: npt.ArrayLike, what: str) -> None:
     points = np.atleast_2d(np.asarray(lat_lon, dtype=np.float64))
     if points.size == 0:
         return
-    advice = f"choose a CRS made for their region, such as {describe(utm_crs(points))}"
-    span = (
-        f"latitude {points[:, 0].min():g} to {points[:, 0].max():g} and longitude"
-        f" {points[:, 1].min():g} to {points[:, 1].max():g}"
-    )
+
+    def refusal(problem: str) -> ValueError:
+        # Built only on failure: the advice projects the points into a UTM zone.
+        return ValueError(
+            f"{problem}; choose a CRS made for their region, such as"
+            f" {describe(utm_crs(points))}."
+        )
+
+    def span() -> str:
+        return (
+            f"latitude {points[:, 0].min():g} to {points[:, 0].max():g} and"
+            f" longitude {points[:, 1].min():g} to {points[:, 1].max():g}"
+        )
 
     area = crs.area_of_use
     if area is not None and not np.all(_within_area(points, area.bounds)):
-        raise ValueError(
+        raise refusal(
             f"{describe(crs)} is made for longitude {area.west:g} to {area.east:g}"
             f" and latitude {area.south:g} to {area.north:g}, and {what} lie"
-            f" outside it, at {span}; {advice}."
+            f" outside it, at {span()}"
         )
 
     factors = pyproj.Proj(crs).get_factors(points[:, 1], points[:, 0])
@@ -213,9 +218,9 @@ def check_coverage(crs: pyproj.CRS, lat_lon: npt.ArrayLike, what: str) -> None:
     # A point the CRS cannot project at all has non-finite factors.
     if not np.all(stretch <= MAXIMUM_SCALE_ERROR):
         worst = float(np.nanmax(np.where(np.isfinite(stretch), stretch, np.inf)))
-        raise ValueError(
+        raise refusal(
             f"{describe(crs)} stretches lengths by up to {worst:.1%} at {what}"
-            f" ({span}), past the {MAXIMUM_SCALE_ERROR:.0%} tolerance; {advice}."
+            f" ({span()}), past the {MAXIMUM_SCALE_ERROR:.0%} tolerance"
         )
 
 
@@ -268,3 +273,28 @@ def check_sources(crs: pyproj.CRS, source_geometries: Iterable[IsSource]) -> Non
                 f" is {describe(crs)}."
             )
     check_coverage(crs, source_points(source_geometries), "the sources")
+
+
+def distance_m(
+    wgs_depth_a: npt.ArrayLike, wgs_depth_b: npt.ArrayLike, crs: pyproj.CRS
+) -> np.ndarray:
+    """The straight-line distance between points, measured in a CRS.
+
+    Parameters
+    ----------
+    wgs_depth_a, wgs_depth_b : npt.ArrayLike
+        The points, (lat, lon[, depth]) with depth in metres, broadcast
+        against each other along their leading axes.
+    crs : pyproj.CRS
+        The projected CRS to measure in.
+
+    Returns
+    -------
+    np.ndarray
+        The distances, in metres.
+    """
+    return np.linalg.norm(
+        source_crs.wgs_depth_to_projected(wgs_depth_a, crs)
+        - source_crs.wgs_depth_to_projected(wgs_depth_b, crs),
+        axis=-1,
+    )

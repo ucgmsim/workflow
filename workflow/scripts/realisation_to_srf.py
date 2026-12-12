@@ -56,6 +56,7 @@ from qcore import cli
 from source_modelling import crs as source_crs
 from source_modelling import gsf, moment, rupture_propagation, srf
 from source_modelling.sources import Fault, IsSource, Point
+from workflow import crs as realisation_crs
 from workflow import log_utils, realisations, utils
 from workflow.log_utils import log_call
 from workflow.realisations import (
@@ -258,10 +259,7 @@ def stitch_srf_files(
             The delay for the child SRF.
         """
         jump_distance_km = (
-            np.linalg.norm(
-                source_crs.wgs_depth_to_projected(child_coordinates, crs)
-                - source_crs.wgs_depth_to_projected(parent_coordinates, crs)
-            )
+            realisation_crs.distance_m(child_coordinates, parent_coordinates, crs)
             / 1000
         )
         # TODO: Add exponential random variable here to perturb the jump delay.
@@ -304,14 +302,11 @@ def stitch_srf_files(
 
             jump_index = int(
                 np.argmin(
-                    np.linalg.norm(
-                        source_crs.wgs_depth_to_projected(
-                            parent_srf.points[["lat", "lon", "dep"]].to_numpy()
-                            * np.array([1, 1, 1000]),
-                            crs,
-                        )
-                        - source_crs.wgs_depth_to_projected(parent_coordinates, crs),
-                        axis=1,
+                    realisation_crs.distance_m(
+                        parent_srf.points[["lat", "lon", "dep"]].to_numpy()
+                        * np.array([1, 1, 1000]),
+                        parent_coordinates,
+                        crs,
                     )
                 )
             )

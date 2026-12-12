@@ -5,6 +5,7 @@ from typing import Annotated
 
 import numpy as np
 import pandas as pd
+import pyproj
 import typer
 
 from qcore import cli
@@ -41,7 +42,9 @@ def convert_realisation(
         DefaultsVersion,
         typer.Argument(),
     ],
-    crs: str = "EPSG:2193",
+    crs: Annotated[
+        pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
+    ] = realisation_crs.DEFAULT_CRS,
 ) -> None:
     """Convert a realisation from the old CSV format to the new JSON format.
 
@@ -53,20 +56,19 @@ def convert_realisation(
         Path to output converted realisation.
     defaults_version : DefaultsVersion
         Defaults version to use for the new realisation.
-    crs : str
+    crs : pyproj.CRS
         The projected CRS the realisation is in (an authority code such as
         ``EPSG:32719``, a PROJ string or WKT). Defaults to EPSG:2193 (NZTM2000),
         for New Zealand. It must cover the source without distorting lengths
         by more than 1%; the error names a UTM zone that does.
     """
-    realisation_projection = realisation_crs.parse_crs(crs)
     old_realisation = pd.read_csv(old_realisation_path).iloc[0]
     name = old_realisation["name"].item()
     metadata = RealisationMetadata(
         name=name,
         version=REALISATION_FORMAT_VERSION,
         defaults_version=defaults_version,
-        crs=realisation_projection,
+        crs=crs,
     )
     planes: list[Plane] = []
     dip = old_realisation["dip"].item()
@@ -91,7 +93,7 @@ def convert_realisation(
                 dtop=dtop,
                 strike=strike,
                 dip_dir=dip_dir,
-                crs=realisation_projection,
+                crs=crs,
             )
         )
     fault = Fault(planes)
@@ -100,9 +102,7 @@ def convert_realisation(
     magnitudes = Magnitudes({name: old_realisation["magnitude"].item()})
     rakes = Rakes({name: old_realisation["rake"].item()})
     sources = SourceConfig(source_geometries={name: fault})
-    realisation_crs.check_sources(
-        realisation_projection, sources.source_geometries.values()
-    )
+    realisation_crs.check_sources(crs, sources.source_geometries.values())
     rupture_propagation_config = RupturePropagationConfig(
         rupture_causality_tree={name: None},  # Trivial rupture propagation tree
         jump_points={},  # no jump points

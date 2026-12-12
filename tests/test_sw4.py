@@ -397,36 +397,45 @@ def test_gridpoints_from_domain_floors_each_layer() -> None:
 # The grid's map projection
 
 
-def test_nztm_gives_the_projection_the_defaults_held() -> None:
-    """EPSG:2193 gives back exactly the grid projection the defaults files held
-    before the CRS was stored."""
-    assert sw4.grid_projection(pyproj.CRS.from_epsg(2193)) == {
-        "proj": "tmerc",
-        "ellps": "GRS80",
-        "lon_p": 173.0,
-        "lat_p": 0.0,
-        "scale": 0.9996,
-    }
-
-
-def test_utm_gives_its_zone_meridian() -> None:
-    """UTM zone 19S (Chile): central meridian -69, WGS84, k 0.9996. Its false
-    northing of 10,000 km is dropped, since SW4 measures from the origin."""
-    assert sw4.grid_projection(pyproj.CRS.from_epsg(32719)) == {
-        "proj": "tmerc",
-        "ellps": "WGS84",
-        "lon_p": -69.0,
-        "lat_p": 0.0,
-        "scale": 0.9996,
-    }
+@pytest.mark.parametrize(
+    ("epsg", "expected"),
+    [
+        # EPSG:2193 gives back exactly the grid projection the defaults files
+        # held before the CRS was stored.
+        (
+            2193,
+            {
+                "proj": "tmerc",
+                "ellps": "GRS80",
+                "lon_p": 173.0,
+                "lat_p": 0.0,
+                "scale": 0.9996,
+            },
+        ),
+        # UTM zone 19S (Chile): central meridian -69, WGS84, k 0.9996. Its
+        # false northing of 10,000 km is dropped, since SW4 measures from the
+        # origin.
+        (
+            32719,
+            {
+                "proj": "tmerc",
+                "ellps": "WGS84",
+                "lon_p": -69.0,
+                "lat_p": 0.0,
+                "scale": 0.9996,
+            },
+        ),
+    ],
+)
+def test_grid_projection_of_a_crs(epsg: int, expected: dict[str, object]) -> None:
+    assert sw4.grid_projection(pyproj.CRS.from_epsg(epsg)) == expected
 
 
 def test_projection_starts_with_proj() -> None:
     """PROJ needs `+proj` first, and SW4 writes the options in the order given."""
-    assert next(iter(sw4.grid_projection(pyproj.CRS.from_epsg(2193)))) == "proj"
-    assert set(sw4.grid_projection(pyproj.CRS.from_epsg(2193))) <= (
-        sw4.GRID_PROJECTION_KEYS
-    )
+    projection = sw4.grid_projection(pyproj.CRS.from_epsg(2193))
+    assert next(iter(projection)) == "proj"
+    assert set(projection) <= sw4.GRID_PROJECTION_KEYS
 
 
 @pytest.mark.parametrize(

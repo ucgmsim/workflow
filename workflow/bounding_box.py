@@ -77,9 +77,8 @@ class BoundingBox:
             The projected CRS of `bounds`.
         """
         self.crs = source_crs.validate_crs(crs)
-        bounds = np.asarray(bounds, dtype=np.float64)
+        bounds = np.array(bounds, dtype=np.float64)
         bottom_left_index = int((bounds - np.mean(bounds, axis=0)).sum(axis=1).argmin())
-        bounds = np.copy(bounds)
         bounds[[0, bottom_left_index]] = bounds[[bottom_left_index, 0]]
         offsets = bounds[1:] - bounds[0]
         # The angle of each corner from the bottom-left one, counter-clockwise
@@ -190,11 +189,7 @@ class BoundingBox:
         )
         # The x-direction is (cos, -sin) and the y-direction (sin, cos) of the
         # bearing, in (easting, northing).
-        bearing_radians = np.radians(bearing)
-        cos_bearing, sin_bearing = np.cos(bearing_radians), np.sin(bearing_radians)
-        corner_offset = local_offset @ np.array(
-            [[cos_bearing, -sin_bearing], [sin_bearing, cos_bearing]]
-        )
+        corner_offset = local_offset @ geo.rotation_matrix(np.radians(bearing))
         return cls(
             source_crs.wgs_depth_to_projected(centroid, crs) + corner_offset, crs=crs
         )
