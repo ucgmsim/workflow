@@ -139,6 +139,28 @@ def default_magnitude_estimation(
     }
 
 
+def from_nztm_planes(fault: Fault) -> Fault:
+    """Rebuild a fault from nshmdb 2026.10.2 in (easting, northing).
+
+    nshmdb 2026.10.2 builds its planes from `qcore.coordinates.wgs_depth_to_nztm`,
+    which is NZTM (northing, easting, depth). source_modelling reads a plane's
+    bounds as (easting, northing, depth), so the two columns are exchanged. The
+    nshmdb read API (NSHM2022DB#46) builds its planes in EPSG:2193 itself, and
+    this goes when the workflow moves to it.
+
+    Parameters
+    ----------
+    fault : Fault
+        A fault from `nshmdb.NSHMDB.get_rupture_faults`.
+
+    Returns
+    -------
+    Fault
+        The same fault, in EPSG:2193 (easting, northing, depth).
+    """
+    return Fault([sources.Plane(plane.bounds[:, [1, 0, 2]]) for plane in fault.planes])
+
+
 def find_fault_and_hypocentre(
     faults: dict[str, Fault],
     lat_hypo: float,
@@ -357,7 +379,9 @@ def generate_realisation(
     with db:
         faults = db.get_rupture_faults(fault_system, rupture_id)
         faults = {
-            fault_name: sources.simplify_fault(fault, srf_config.resolution)
+            fault_name: sources.simplify_fault(
+                from_nztm_planes(fault), srf_config.resolution
+            )
             for fault_name, fault in faults.items()
         }
 

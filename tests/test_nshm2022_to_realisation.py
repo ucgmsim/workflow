@@ -5,10 +5,29 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from qcore import coordinates
 from source_modelling.sources import Fault, Plane
 from workflow import defaults
 from workflow.realisations import RealisationMetadata
 from workflow.scripts import nshm2022_to_realisation
+
+
+def test_nztm_planes_from_nshmdb_are_read_in_easting_northing() -> None:
+    """A fault nshmdb 2026.10.2 builds in NZTM (northing, easting) comes back as
+    the same fault in EPSG:2193 (easting, northing)."""
+    plane = Plane.from_centroid_strike_dip(
+        np.array([-43.5, 172.0]), 45.0, 20.0, 10.0, dtop=0.0, strike=30.0, dip_dir=120.0
+    )
+    fault = Fault([plane, Plane(plane.bounds + (plane.bounds[1] - plane.bounds[0]))])
+    # How nshmdb 2026.10.2 builds a plane from its corners.
+    from_nshmdb = Fault(
+        [Plane(coordinates.wgs_depth_to_nztm(each.corners)) for each in fault.planes]
+    )
+
+    rebuilt = nshm2022_to_realisation.from_nztm_planes(from_nshmdb)
+
+    np.testing.assert_allclose(rebuilt.corners, fault.corners, atol=1e-9)
+    assert rebuilt.dip_dir == pytest.approx(fault.dip_dir)
 
 
 class _DatabaseReachedError(Exception):

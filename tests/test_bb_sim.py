@@ -391,7 +391,7 @@ def test_bb_sim_attenuates_backarc_stations(
         dip=45.0,
         length=40.0,
         width=20.0,
-        strike_nztm=30.0,
+        strike_grid=30.0,
     )
     source_config = SourceConfig(source_geometries={"plane": plane})
     rupture_propagation = RupturePropagationConfig(
