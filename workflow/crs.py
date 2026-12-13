@@ -475,39 +475,35 @@ def check_coverage(crs: pyproj.CRS, lat_lon: npt.ArrayLike, what: str) -> None:
     if points.size == 0:
         return
 
-    def refusal(problem: str) -> ValueError:
-        # Built only on failure: the advice projects the points into a UTM zone.
-        return ValueError(
-            f"{problem}; choose a CRS made for their region, such as"
-            f" {describe(utm_crs(points))}."
-        )
-
-    def span() -> str:
-        return (
-            f"latitude {points[:, 0].min():g} to {points[:, 0].max():g} and"
-            f" longitude {points[:, 1].min():g} to {points[:, 1].max():g}"
-        )
-
+    span = (
+        f"latitude {points[:, 0].min():g} to {points[:, 0].max():g} and"
+        f" longitude {points[:, 1].min():g} to {points[:, 1].max():g}"
+    )
     area = crs.area_of_use
     if area is not None and not np.all(_within_area(points, area.bounds)):
-        raise refusal(
+        problem = (
             f"{describe(crs)} is made for longitude {area.west:g} to {area.east:g}"
             f" and latitude {area.south:g} to {area.north:g}, and {what} lie"
-            f" outside it, at {span()}"
+            f" outside it, at {span}"
         )
-
-    factors = pyproj.Proj(crs).get_factors(points[:, 1], points[:, 0])
-    stretch = np.maximum(
-        np.abs(np.asarray(factors.meridional_scale) - 1.0),
-        np.abs(np.asarray(factors.parallel_scale) - 1.0),
-    )
-    # A point the CRS cannot project at all has non-finite factors.
-    if not np.all(stretch <= MAXIMUM_SCALE_ERROR):
+    else:
+        factors = pyproj.Proj(crs).get_factors(points[:, 1], points[:, 0])
+        stretch = np.maximum(
+            np.abs(np.asarray(factors.meridional_scale) - 1.0),
+            np.abs(np.asarray(factors.parallel_scale) - 1.0),
+        )
+        # A point the CRS cannot project at all has non-finite factors.
+        if np.all(stretch <= MAXIMUM_SCALE_ERROR):
+            return
         worst = float(np.nanmax(np.where(np.isfinite(stretch), stretch, np.inf)))
-        raise refusal(
+        problem = (
             f"{describe(crs)} stretches lengths by up to {worst:.1%} at {what}"
-            f" ({span()}), past the {MAXIMUM_SCALE_ERROR:.0%} tolerance"
+            f" ({span}), past the {MAXIMUM_SCALE_ERROR:.0%} tolerance"
         )
+    raise ValueError(
+        f"{problem}; choose a CRS made for their region, such as"
+        f" {describe(utm_crs(points))}."
+    )
 
 
 def source_points(source_geometries: Iterable[IsSource]) -> np.ndarray:
