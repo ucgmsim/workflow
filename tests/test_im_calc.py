@@ -1,6 +1,8 @@
 """Tests for workflow.scripts.im_calc."""
 
 import functools
+from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -12,6 +14,7 @@ from IM.ims import IM
 from workflow import realisations
 from workflow.distances import Distances
 from workflow.scripts import im_calc
+from workflow.waveforms import Component
 
 
 def test_im_function_map_covers_every_im_except_fas_and_mmi() -> None:
@@ -169,3 +172,62 @@ def test_mmi_reuses_a_single_pgv_calculation(requested: list[IM]) -> None:
     assert all(variable.chunks is not None for variable in mmi.data_vars.values())
     expected = ims.worden_mmi_from_pgv(pgv_function(waveform))
     xr.testing.assert_identical(mmi.compute(), expected.compute())
+
+
+class _StationsSelectedError(Exception):
+    """Stops `calculate_intensity_measures` once it has filtered the stations."""
+
+    def __init__(self, stations: list[str]) -> None:
+        super().__init__(stations)
+        self.stations = stations
+
+
+def test_no_simulated_stations_keeps_three_and_four_character_stations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stations = ["WEL", "TCW", "CBGS", "00a1b2c3"]
+    broadband = xr.Dataset(
+        {
+            "waveform": (
+                ("component", "station", "time"),
+                np.zeros((3, len(stations), 10)),
+            )
+        },
+        coords={"component": list(Component), "station": stations},
+        attrs={"dt": 0.01, "units": "g"},
+    )
+    broadband_ffp = tmp_path / "broadband.nc"
+    broadband.to_netcdf(broadband_ffp)
+    realisation_ffp = tmp_path / "realisation.json"
+    realisation_ffp.write_text("{}")
+
+    for config in (
+        im_calc.RealisationMetadata,
+        im_calc.SourceConfig,
+        im_calc.DomainParameters,
+        im_calc.RupturePropagationConfig,
+        im_calc.Magnitudes,
+    ):
+        monkeypatch.setattr(
+            config, "read_from_realisation", lambda *_: mock.MagicMock()
+        )
+    monkeypatch.setattr(
+        im_calc.IntensityMeasureCalculationParameters,
+        "read_from_realisation_or_defaults",
+        lambda *_: mock.MagicMock(),
+    )
+
+    def stop(selected: xr.Dataset) -> None:
+        raise _StationsSelectedError(list(selected.station.values))
+
+    monkeypatch.setattr(im_calc, "_supergrid_coordinates", stop)
+
+    with pytest.raises(_StationsSelectedError) as selected:
+        im_calc.calculate_intensity_measures(
+            realisation_ffp,
+            broadband_ffp,
+            tmp_path / "ims.h5",
+            simulated_stations=False,
+        )
+
+    assert selected.value.stations == ["WEL", "TCW", "CBGS"]
