@@ -204,41 +204,24 @@ def mean_rake(sections: list[FaultSection]) -> float:
     return float(np.degrees(np.arctan2(np.sin(rakes).mean(), np.cos(rakes).mean())))
 
 
-def participation_rates(
-    db: NSHMDB, component: Component, sections: dict[str, list[FaultSection]]
-) -> dict[str, float]:
-    """Find the participation rate of each fault of a rupture.
+def draw_initial_fault(faults: dict[str, Fault]) -> str:
+    """Draw the fault a rupture starts from, in proportion to its area.
 
-    The participation rate of a fault is the weighted mean annual rate, over
-    the branches of the component, of all ruptures that include the fault.
-    The parts of a crustal fault, and the fault sections of a subduction
-    interface, share the rate of their fault.
+    Draws with numpy's global random state, so seeding it makes the draw
+    reproducible.
 
     Parameters
     ----------
-    db : NSHMDB
-        The NSHM database.
-    component : Component
-        The component of the rupture.
-    sections : dict[str, list[FaultSection]]
-        The fault sections of each fault of the rupture.
+    faults : dict[str, Fault]
+        The faults of the rupture.
 
     Returns
     -------
-    dict[str, float]
-        The participation rate of each fault, in 1/yr.
+    str
+        The name of the drawn fault.
     """
-    rates: dict[str, float] = {}
-    for section_list in sections.values():
-        fault_name = section_list[0].fault_name
-        if fault_name not in rates:
-            rates[fault_name] = float(
-                db.ruptures(component, fault_name=fault_name)["rate"].sum()
-            )
-    return {
-        name: rates[section_list[0].fault_name]
-        for name, section_list in sections.items()
-    }
+    areas = np.array([fault.area() for fault in faults.values()])
+    return str(np.random.choice(list(faults), p=areas / areas.sum()))
 
 
 def find_fault_and_hypocentre(
@@ -399,8 +382,7 @@ def generate_realisation(
     initial_fault : str, optional
         The name of the fault to use as the initial fault for rupture
         propagation. If not specified, the initial fault will be drawn
-        in proportion to its participation rate: the weighted mean annual
-        rate of all ruptures that include it.
+        in proportion to its area.
     strategy : SamplingStrategy, optional
         The strategy to use when sampling rupture propagation. "maximising" will
         choose the maximally likely rupture propagation tree. "random" will
@@ -470,12 +452,6 @@ def generate_realisation(
                 f"Initial fault '{initial_fault}' not found in rupture. Options are {', '.join(list(rupture_faults))}"
             )
             raise typer.Exit(code=1)
-        # Only drawing the initial fault needs the rates.
-        rates = (
-            participation_rates(db, component, sections)
-            if lat_hypo is None and not initial_fault
-            else {}
-        )
     faults = {
         fault_name: sources.simplify_fault(fault, srf_config.resolution)
         for fault_name, fault in rupture_faults.items()
@@ -516,9 +492,7 @@ def generate_realisation(
             ]
         )
     else:
-        probabilities = np.array(list(rates.values()))
-        probabilities /= probabilities.sum()
-        initial_fault = np.random.choice(list(rates), p=probabilities)
+        initial_fault = draw_initial_fault(faults)
         hypocentre = np.array(
             [
                 shypo

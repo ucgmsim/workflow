@@ -11,7 +11,7 @@ import pytest
 import typer
 from pyproj import Geod
 
-from nshmdb.read import NSHMDB, FaultSection, Rupture
+from nshmdb.read import FaultSection, Rupture
 from source_modelling.sources import Fault, Plane
 from workflow import crs as realisation_crs
 from workflow import defaults
@@ -143,10 +143,6 @@ _RUPTURES = {
 _WEIGHTS = (0.25, 0.75)
 
 
-def _mean_rate(rates: tuple[float, float]) -> float:
-    return sum(weight * rate for weight, rate in zip(_WEIGHTS, rates, strict=True))
-
-
 @pytest.fixture
 def nshm_db(tmp_path: Path) -> Path:
     """Write a crustal NSHM database with two branches."""
@@ -252,16 +248,26 @@ def test_mean_rake_wraps() -> None:
     assert abs((rake + 180) % 360 - 180) == pytest.approx(180)
 
 
-def test_participation_rates(nshm_db: Path) -> None:
-    """A fault's rate is the weighted mean rate of every rupture that includes it."""
-    with NSHMDB(nshm_db) as db:
-        rupture = db.rupture("crustal", 8)
-        sections = nshm2022_to_realisation.fault_sections(rupture, rupture.faults)
-        rates = nshm2022_to_realisation.participation_rates(
-            db, nshm2022_to_realisation.Component.crustal, sections
-        )
-    alpha = _mean_rate(_RUPTURES[7][1]) + _mean_rate(_RUPTURES[8][1])
-    assert rates == pytest.approx({"Alpha (1)": alpha, "Alpha (2)": alpha})
+def test_draw_initial_fault_in_proportion_to_area() -> None:
+    """A fault with a tenth of the area is drawn a tenth as often."""
+    short_trace = np.array([[_X0, _Y0], [_X0, _Y0 + 1_000]])
+    faults = {
+        "long": _vertical_fault(),
+        "short": Fault(
+            [Plane.from_projected_trace(short_trace, 0, 15_000, 90, dip_dir_grid=0)]
+        ),
+    }
+    assert faults["long"].area() == pytest.approx(10 * faults["short"].area())
+
+    np.random.seed(1)
+    draws = [nshm2022_to_realisation.draw_initial_fault(faults) for _ in range(10_000)]
+    # The standard error of the proportion is about 0.003.
+    assert draws.count("short") / len(draws) == pytest.approx(1 / 11, abs=0.015)
+
+    np.random.seed(1)
+    assert [
+        nshm2022_to_realisation.draw_initial_fault(faults) for _ in range(100)
+    ] == draws[:100]
 
 
 def test_generate_realisation_from_database(nshm_db: Path, tmp_path: Path) -> None:
