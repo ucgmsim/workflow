@@ -8,7 +8,7 @@ Construct a realisation from a rupture in the [NSHM 2022](https://nshm.gns.cri.n
 Inputs
 ------
 
-1. A copy of the [NSHM 2022 database](https://www.dropbox.com/scl/fi/50kww45wpsnmtf3pn2okz/nshmdb.db?rlkey=4mjuomuevl1x963fjwfximgldm&st=50ax73gl&dl=0).
+1. A copy of the [NSHM 2022 database](https://github.com/ucgmsim/NSHM2022DB/releases/tag/v2026.12.1) (`nshmdb.zip` from release v2026.12.1 or later, unzipped), in the schema that `nshmdb.read` reads. Databases built by nshmdb 2026.10.2 or earlier have the old schema and do not load.
 2. A rupture id to simulate. You can find a rupture id from the [rupture explorer](https://nshm.gns.cri.nz/RuptureMap). Alternatively, you can use the visualisation tools to find one.
 3. The version of the [scientific defaults](https://github.com/ucgmsim/workflow/blob/pegasus/workflow/default_parameters/README.md#L1) to use. If you don't know what version to use, choose the latest version. Versions are specified as `YY.M.D.R`, where `R` is the resolution of the simulation (1 = 100m). For example `24.2.2.1`. The special `develop` version is for testing workflow iterations and not to be used for accurate scientific simulation.
 
@@ -35,6 +35,8 @@ See the output of `nshm2022-to-realisation --help`.
 """
 
 import random
+from collections import defaultdict
+from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -44,8 +46,7 @@ import numpy.typing as npt
 import typer
 from scipy.cluster.hierarchy import DisjointSet
 
-from nshmdb import nshmdb
-from nshmdb.nshmdb import FaultSystem
+from nshmdb.read import NSHMDB, FaultSection, Rupture
 from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import magnitude_scaling, moment, rupture_propagation, sources
@@ -65,6 +66,14 @@ from workflow.realisations import (
 )
 
 app = typer.Typer()
+
+
+class Component(StrEnum):
+    """An NSHM 2022 component with fault sources."""
+
+    crustal = "crustal"
+    hikurangi = "hikurangi"
+    puysegur = "puysegur"
 
 
 class SamplingStrategy(StrEnum):
@@ -140,26 +149,79 @@ def default_magnitude_estimation(
     }
 
 
-def from_nztm_planes(fault: Fault) -> Fault:
-    """Rebuild a fault from nshmdb 2026.10.2 in (easting, northing).
+def fault_sections(
+    rupture: Rupture, fault_names: Iterable[str]
+) -> dict[str, list[FaultSection]]:
+    """Find the fault sections of each fault of a rupture.
 
-    nshmdb 2026.10.2 builds its planes from `qcore.coordinates.wgs_depth_to_nztm`,
-    which is NZTM (northing, easting, depth). source_modelling reads a plane's
-    bounds as (easting, northing, depth), so the two columns are exchanged. The
-    nshmdb read API (NSHM2022DB#46) builds its planes in EPSG:2193 itself, and
-    this goes when the workflow moves to it.
+    `Rupture.faults` names a crustal fault by its fault name, or
+    ``"<fault name> (<n>)"`` when the rupture skips fault sections of it, and
+    each subduction fault section by ``"<fault name>: <fault section name>"``.
 
     Parameters
     ----------
-    fault : Fault
-        A fault from `nshmdb.NSHMDB.get_rupture_faults`.
+    rupture : Rupture
+        The rupture.
+    fault_names : Iterable[str]
+        The keys of ``rupture.faults``.
 
     Returns
     -------
-    Fault
-        The same fault, in EPSG:2193 (easting, northing, depth).
+    dict[str, list[FaultSection]]
+        The fault sections of each fault. A crustal fault that the rupture
+        splits into parts gets every fault section of the fault in the rupture.
     """
-    return Fault([sources.Plane(plane.bounds[:, [1, 0, 2]]) for plane in fault.planes])
+    if rupture.component != Component.crustal:
+        return {
+            f"{section.fault_name}: {section.name}": [section]
+            for section in rupture.sections
+        }
+    sections_by_fault: dict[str, list[FaultSection]] = defaultdict(list)
+    for section in rupture.sections:
+        sections_by_fault[section.fault_name].append(section)
+    return {
+        name: sections_by_fault[
+            name if name in sections_by_fault else name.rsplit(" (", 1)[0]
+        ]
+        for name in fault_names
+    }
+
+
+def mean_rake(sections: list[FaultSection]) -> float:
+    """Average the rakes of fault sections as unit vectors.
+
+    Parameters
+    ----------
+    sections : list[FaultSection]
+        The fault sections.
+
+    Returns
+    -------
+    float
+        The mean rake, in degrees.
+    """
+    rakes = np.radians([section.rake for section in sections])
+    return float(np.degrees(np.arctan2(np.sin(rakes).mean(), np.cos(rakes).mean())))
+
+
+def draw_initial_fault(faults: dict[str, Fault]) -> str:
+    """Draw the fault a rupture starts from, in proportion to its area.
+
+    Draws with numpy's global random state, so seeding it makes the draw
+    reproducible.
+
+    Parameters
+    ----------
+    faults : dict[str, Fault]
+        The faults of the rupture.
+
+    Returns
+    -------
+    str
+        The name of the drawn fault.
+    """
+    areas = np.array([fault.area() for fault in faults.values()])
+    return str(np.random.choice(list(faults), p=areas / areas.sum()))
 
 
 def find_fault_and_hypocentre(
@@ -247,7 +309,7 @@ def generate_realisation(
         DefaultsVersion,
         typer.Argument(),
     ],
-    fault_system: Annotated[FaultSystem, typer.Option()] = FaultSystem.Crustal,
+    component: Annotated[Component, typer.Option()] = Component.crustal,
     initial_fault: Annotated[
         str | None,
         typer.Option(),
@@ -313,14 +375,14 @@ def generate_realisation(
         Location to write out the realisation.
     defaults_version : DefaultsVersion
         Scientific default parameters version to use.
-    fault_system : FaultSystem, optional
-        The NSHM fault system rupture_id belongs to. Defaults to Crustal.
-        rupture_id is an NSHM id, unique only within one fault system, not
+    component : Component, optional
+        The NSHM component rupture_id belongs to. Defaults to crustal.
+        rupture_id is an NSHM id, unique only within one component, not
         a database primary key.
     initial_fault : str, optional
         The name of the fault to use as the initial fault for rupture
         propagation. If not specified, the initial fault will be drawn
-        proportionally to its likelihood of rupture.
+        in proportion to its area.
     strategy : SamplingStrategy, optional
         The strategy to use when sampling rupture propagation. "maximising" will
         choose the maximally likely rupture propagation tree. "random" will
@@ -378,33 +440,37 @@ def generate_realisation(
     srf_config = SRFConfig.read_from_realisation_or_defaults(
         realisation_ffp, defaults_version
     )
-    db = nshmdb.NSHMDB(nshmdb_path)
-    with db:
-        faults = db.get_rupture_faults(fault_system, rupture_id)
-        faults = {
-            fault_name: sources.simplify_fault(
-                from_nztm_planes(fault), srf_config.resolution
-            )
-            for fault_name, fault in faults.items()
-        }
+    with NSHMDB(nshmdb_path) as db:
+        try:
+            rupture = db.rupture(component, rupture_id)
+        except KeyError:
+            print(f"No {component} rupture with NSHM ID {rupture_id} in {nshmdb_path}.")
+            raise typer.Exit(code=1) from None
+        rupture_faults = rupture.faults
+        sections = fault_sections(rupture, rupture_faults)
 
-        if initial_fault and initial_fault not in faults:
+        if initial_fault and initial_fault not in rupture_faults:
             print(
-                f"Initial fault '{initial_fault}' not found in rupture. Options are {', '.join(list(faults))}"
+                f"Initial fault '{initial_fault}' not found in rupture. Options are {', '.join(list(rupture_faults))}"
             )
             raise typer.Exit(code=1)
-        faults_info = db.get_rupture_fault_info(fault_system, rupture_id)
+    faults = {
+        fault_name: sources.simplify_fault(fault, srf_config.resolution)
+        for fault_name, fault in rupture_faults.items()
+    }
     seeds = Seeds.read_from_realisation_or_random(realisation_ffp)
     np.random.seed(seed=seeds.nshm_to_realisation_seed)
     random.seed(seeds.nshm_to_realisation_seed)
     source_config = SourceConfig(dict(faults))
-    # The coverage check every realisation creator runs.
+    # nshmdb builds its planes in EPSG:2193, so this checks the coverage that
+    # every realisation creator checks.
     realisation_crs.check_sources(
         source_config.crs, source_config.source_geometries.values()
     )
 
     rakes = {
-        fault_name: fault_info.rake for fault_name, fault_info in faults_info.items()
+        fault_name: mean_rake(section_list)
+        for fault_name, section_list in sections.items()
     }
     avg_rake_vector = np.mean(list(Rakes(rakes).as_vectors().values()), axis=0)
     avg_rake = np.degrees(np.arctan2(avg_rake_vector[1], avg_rake_vector[0]))
@@ -428,19 +494,7 @@ def generate_realisation(
             ]
         )
     else:
-        # The ty ignore below can be removed once NSHM2022DB merges the change to
-        # accept dict[str, BoldM] in most_likely_fault (branch support-BoldM-in-workflow).
-        with db:
-            mfds_rates = db.most_likely_fault(
-                fault_system,
-                rupture_id,
-                magnitudes,  # ty: ignore[invalid-argument-type]
-            )
-        mfds_probabilities = np.array(list(mfds_rates.values()))
-        if np.allclose(mfds_probabilities, 0):
-            mfds_probabilities = np.ones_like(mfds_probabilities)
-        mfds_probabilities /= mfds_probabilities.sum()
-        initial_fault = np.random.choice(list(mfds_rates), p=mfds_probabilities)
+        initial_fault = draw_initial_fault(faults)
         hypocentre = np.array(
             [
                 shypo
