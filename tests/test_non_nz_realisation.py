@@ -17,6 +17,7 @@ import pandas as pd
 import pyproj
 import pytest
 import shapely
+import typer
 import xarray as xr
 from typer.testing import CliRunner
 
@@ -89,9 +90,11 @@ def test_unreadable_crs_is_a_bad_parameter(tmp_path: Path) -> None:
     result = CliRunner().invoke(
         gcmt_to_realisation.app,
         [EVENT, "26.7.1Hz", str(tmp_path / "realisation.json"), "--crs", "EPSG:4326"],
+        standalone_mode=False,
     )
-    assert result.exit_code == 2
-    assert "Invalid value for '--crs'" in result.output
+    assert isinstance(result.exception, typer.BadParameter)
+    assert result.exception.param is not None
+    assert result.exception.param.name == "crs"
 
 
 def test_point_source_in_utm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
