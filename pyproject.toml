@@ -42,7 +42,6 @@ dependencies = [
   "tqdm",
   "typer",
   # Misc.
-  "requests",      # For gcmt-to-realisation
   "schema",        # For loading realisations
   "structlog",     # Logging.
   "psutil",        # To get the CPU affinity for jobs
@@ -58,7 +57,7 @@ test = [
   "pytest-cov",               # CI runs pytest --cov
   "coverage[toml]",           # CI runs coverage report/html
 ]
-types = ["pandas-stubs", "types-geopandas", "types-requests", "scipy-stubs"]
+types = ["pandas-stubs", "types-geopandas", "scipy-stubs"]
 dev = ["ruff>=0.16.5", "deptry", "ty>=0.0.75", "npdlint"]
 
 [tool.uv]
@@ -97,7 +96,6 @@ im-calc = "workflow.scripts.im_calc:app"
 create-imdb = "workflow.scripts.create_imdb:app"
 check-srf = "workflow.scripts.check_srf:app"
 check-domain = "workflow.scripts.check_domain:app"
-gcmt-auto-simulate = "workflow.scripts.gcmt_auto_simulate:app"
 import-realisation = "workflow.scripts.import_realisation:app"
 lf-to-xarray = "workflow.scripts.lf_to_xarray:app"
 migrate = "workflow.scripts.migrate:app"
