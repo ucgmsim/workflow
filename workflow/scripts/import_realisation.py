@@ -5,10 +5,12 @@ from typing import Annotated
 
 import numpy as np
 import pandas as pd
+import pyproj
 import typer
 
 from qcore import cli
 from source_modelling.sources import Fault, Plane
+from workflow import crs as realisation_crs
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     Magnitudes,
@@ -39,6 +41,9 @@ def convert_realisation(
         DefaultsVersion,
         typer.Argument(),
     ],
+    crs: Annotated[
+        pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
+    ] = realisation_crs.DEFAULT_CRS,
 ) -> None:
     """Convert a realisation from the old CSV format to the new JSON format.
 
@@ -50,6 +55,11 @@ def convert_realisation(
         Path to output converted realisation.
     defaults_version : DefaultsVersion
         Defaults version to use for the new realisation.
+    crs : pyproj.CRS
+        The projected CRS the realisation is in (an authority code such as
+        ``EPSG:32719``, a PROJ string or WKT). Defaults to EPSG:2193 (NZTM2000),
+        for New Zealand. It must cover the source without distorting lengths
+        by more than 1%; the error names a UTM zone that does.
     """
     old_realisation = pd.read_csv(old_realisation_path).iloc[0]
     name = old_realisation["name"].item()
@@ -72,7 +82,14 @@ def convert_realisation(
         width = old_realisation[f"width_subfault_{i}"].item()
         planes.append(
             Plane.from_centroid_strike_dip(
-                centroid, dip, length, width, dtop=dtop, strike=strike, dip_dir=dip_dir
+                centroid,
+                dip,
+                length,
+                width,
+                dtop=dtop,
+                strike=strike,
+                dip_dir=dip_dir,
+                crs=crs,
             )
         )
     fault = Fault(planes)
@@ -80,7 +97,8 @@ def convert_realisation(
     dhypo = old_realisation["dhypo"] / fault.width
     magnitudes = Magnitudes({name: old_realisation["magnitude"].item()})
     rakes = Rakes({name: old_realisation["rake"].item()})
-    sources = SourceConfig(source_geometries={name: fault})
+    sources = SourceConfig(source_geometries={name: fault}, crs=crs)
+    realisation_crs.check_sources(crs, sources.source_geometries.values())
     rupture_propagation_config = RupturePropagationConfig(
         rupture_causality_tree={name: None},  # Trivial rupture propagation tree
         jump_points={},  # no jump points

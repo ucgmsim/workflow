@@ -147,8 +147,11 @@ def test_estimate_r_surface_rejects_rupture_deeper_than_rrup() -> None:
 
 def test_generate_domain() -> None:
     """Basic E2E test to check that domain generation works without crashing or producing a silly domain."""
-    source = sources.Point(
-        np.array([-43.0, -172.0, 10000.0]),
+    # Inland Canterbury. This was `sources.Point(np.array([-43.0, -172.0, ...]))`,
+    # projected coordinates 172 m west of NZTM's false origin, far outside New
+    # Zealand, which the CRS's coverage check now refuses.
+    source = sources.Point.from_lat_lon_depth(
+        np.array([-43.0, 172.0, 10000.0]),
         length_m=1000,
         width_m=1000,
         strike=90.0,
@@ -202,8 +205,11 @@ def test_sw4_domains_keep_sources_out_of_the_sponge(
     RealisationMetadata(
         name="test", version="1", defaults_version=defaults_version
     ).write_to_realisation(realisation)
-    source = sources.Point(
-        np.array([-43.0, -172.0, 10000.0]),
+    # Inland Canterbury. This was `sources.Point(np.array([-43.0, -172.0, ...]))`,
+    # projected coordinates 172 m west of NZTM's false origin, far outside New
+    # Zealand, which the CRS's coverage check now refuses.
+    source = sources.Point.from_lat_lon_depth(
+        np.array([-43.0, 172.0, 10000.0]),
         length_m=1000,
         width_m=1000,
         strike=90.0,
