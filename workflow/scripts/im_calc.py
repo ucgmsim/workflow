@@ -36,6 +36,7 @@ from typing import Annotated
 
 import numpy as np
 import numpy.typing as npt
+import pyproj
 import shapely
 import typer
 import xarray as xr
@@ -44,8 +45,9 @@ import gm_models
 import region_geo
 from IM import ims, konno_ohmachi
 from IM.ims import IM
-from qcore import cli, coordinates
-from source_modelling.sources import IsSource
+from qcore import cli
+from source_modelling import crs as source_crs
+from source_modelling.sources import IsSource, Point
 from workflow import realisations, sw4
 from workflow.distances import Distances, calculate_distances, locate_hypocentre
 from workflow.realisations import (
@@ -284,6 +286,28 @@ def add_units(dtree: xr.DataTree) -> xr.DataTree:
     return dtree
 
 
+def _to_lon_lat(geometry: shapely.Geometry, crs: pyproj.CRS) -> shapely.Geometry:
+    """Move a geometry from a projected CRS to WGS84 (longitude, latitude).
+
+    Parameters
+    ----------
+    geometry : shapely.Geometry
+        The geometry, (easting, northing) in `crs`.
+    crs : pyproj.CRS
+        The projected CRS of `geometry`.
+
+    Returns
+    -------
+    shapely.Geometry
+        The geometry in (longitude, latitude), the axis order of WKT.
+    """
+    _, to_wgs84 = source_crs.transformers(crs)
+    # The transformer is `always_xy`: (easting, northing) in, (lon, lat) out.
+    return shapely.transform(
+        geometry, lambda c: np.column_stack(to_wgs84.transform(c[:, 0], c[:, 1]))
+    )
+
+
 def _source_polygon(source_geometries: dict[str, IsSource]) -> shapely.Geometry:
     """Extract source polygon in longitude, latitude format.
 
@@ -297,15 +321,9 @@ def _source_polygon(source_geometries: dict[str, IsSource]) -> shapely.Geometry:
     Geometry
         The union of all fault geometries.
     """
-    geometries = []
-    for fault in source_geometries.values():
-        geometry = fault.geometry
-
-        geometry = shapely.transform(
-            geometry, lambda c: coordinates.nztm_to_wgs_depth(c)[:, ::-1]
-        )
-
-        geometries.append(geometry)
+    geometries = [
+        _to_lon_lat(fault.geometry, fault.crs) for fault in source_geometries.values()
+    ]
     return shapely.normalize(shapely.union_all(geometries))
 
 
@@ -322,16 +340,11 @@ def _trace_polygon(source_geometries: dict[str, IsSource]) -> shapely.Geometry:
     Geometry
         The union of all traces of geometries (for geometries that have traces).
     """
-    geometries = []
-    for fault in source_geometries.values():
-        if not hasattr(fault, "trace_geometry"):
-            continue
-        geometry = fault.trace_geometry
-        geometry = shapely.transform(
-            geometry, lambda c: coordinates.nztm_to_wgs_depth(c)[:, ::-1]
-        )  # ty: ignore[no-matching-overload]
-
-        geometries.append(geometry)
+    geometries = [
+        _to_lon_lat(fault.trace_geometry, fault.crs)
+        for fault in source_geometries.values()
+        if not isinstance(fault, Point)
+    ]
 
     return shapely.normalize(shapely.union_all(geometries))
 
@@ -824,10 +837,7 @@ def calculate_intensity_measures(
         "source": shapely.to_wkt(_source_polygon(source_geometries.source_geometries)),
         "trace": shapely.to_wkt(_trace_polygon(source_geometries.source_geometries)),
         "domain": shapely.to_wkt(
-            shapely.transform(
-                domain_parameters.domain.polygon,
-                lambda c: coordinates.nztm_to_wgs_depth(c)[:, ::-1],
-            )
+            _to_lon_lat(domain_parameters.domain.polygon, domain_parameters.domain.crs)
         ),
         "magnitude": magnitudes.total_magnitude,
         "event": metadata.name,

@@ -40,6 +40,7 @@ import typer
 import gm_models
 from gm_models.constants import TectType
 from qcore import cli
+from source_modelling import crs as source_crs
 from source_modelling import magnitude_scaling, moment, sources
 from workflow import bounding_box, log_utils, realisations, sw4, utils
 from workflow.bounding_box import BoundingBox
@@ -489,7 +490,7 @@ def estimate_domain(
     rrups : dict[str, float]
         The rrups for each source.
     nz_outline : Geometry
-        The NZ outline polygon.
+        The NZ outline polygon, (easting, northing) in the sources' CRS.
     fault_buffer : float
         Buffer width (km) around sources in rupture. Domain edge is
         guaranteed not be within this distance from any source.
@@ -498,8 +499,10 @@ def estimate_domain(
     -------
     BoundingBox
         The smallest domain containing the sources and areas within
-        the estimated surface distance for the given magnitudes.
+        the estimated surface distance for the given magnitudes, in the
+        sources' CRS.
     """
+    crs = source_crs.check_same_crs(*source_config.source_geometries.values())
     # This polygon includes all the faults corners + a variable
     # (default 2km) fault buffer. This polygon must be included in the
     # domain.
@@ -522,6 +525,7 @@ def estimate_domain(
         must_include=fault_buffer_polygons,
         may_include=rrup_bounding_polygons,
         mask=nz_outline,  # ty: ignore[invalid-argument-type]
+        crs=crs,
     )
     return model_domain
 

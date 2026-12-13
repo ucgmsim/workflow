@@ -11,6 +11,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from source_modelling import magnitude_scaling, sources
+from source_modelling.crs import DEFAULT_CRS
 from workflow import defaults
 from workflow.bounding_box import BoundingBox
 from workflow.realisations import (
@@ -84,7 +85,7 @@ def test_estimate_domain_contains_fault_geometry() -> None:
     fault_coords = [(100000, 100000), (110000, 100000)]
     fault_geom = shapely.LineString(fault_coords)
 
-    mock_fault = SimpleNamespace(geometry=fault_geom)
+    mock_fault = SimpleNamespace(geometry=fault_geom, crs=DEFAULT_CRS)
     source_config = SimpleNamespace(source_geometries={"fault_a": mock_fault})
 
     rrups = {"fault_a": 5000.0}

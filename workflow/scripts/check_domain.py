@@ -64,10 +64,12 @@ def check_domain(
     typer.Exit
         If any of the checks fail.
     """
-    srf_file = srf.read_srf(srf_ffp)
+    domain = DomainParameters.read_from_realisation(realisation_ffp)
+    # The SRF's geometry and the domain's polygon are both (easting, northing) in
+    # the realisation's CRS.
+    srf_file = srf.read_srf(srf_ffp, crs=domain.domain.crs)
     srf_geometry = srf_file.geometry
 
-    domain = DomainParameters.read_from_realisation(realisation_ffp)
     resolution = Resolution.read_from_realisation(realisation_ffp)
     logger = log_utils.get_logger(__name__)
 

@@ -71,11 +71,12 @@ import tomli_w
 import typer
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 
-from qcore import cli, coordinates
+from qcore import cli
 from rupture_generator import Medium, generate, write_fields
 from rupture_generator import config as rupture_config
 from rupture_generator.formats.fields import RECORD_ATTRIBUTE
 from rupture_generator.record import run_record
+from source_modelling import crs as source_crs
 from source_modelling import sources
 from workflow import log_utils, realisations, velocity_model
 from workflow.realisations import (
@@ -117,24 +118,26 @@ of the trace, so a vertical fault is given the one square to its strike.
 _GEOD = pyproj.Geod(ellps="WGS84")
 
 
-def _azimuth_deg(start: np.ndarray, end: np.ndarray) -> float:
-    """The true azimuth from one NZTM position to another, in degrees.
+def _azimuth_deg(start: np.ndarray, end: np.ndarray, crs: pyproj.CRS) -> float:
+    """The true azimuth from one projected position to another, in degrees.
 
     Parameters
     ----------
     start : np.ndarray
-        The first position, NZTM (northing, easting).
+        The first position, (easting, northing) in `crs`.
     end : np.ndarray
-        The second position, NZTM (northing, easting).
+        The second position, (easting, northing) in `crs`.
+    crs : pyproj.CRS
+        The projected CRS of the positions.
 
     Returns
     -------
     float
         The azimuth at `start`, clockwise from north.
     """
-    (lat0, lon0), (lat1, lon1) = coordinates.nztm_to_wgs_depth(np.vstack([start, end]))[
-        :, :2
-    ]
+    (lat0, lon0), (lat1, lon1) = source_crs.projected_to_wgs_depth(
+        np.vstack([start, end]), crs
+    )[:, :2]
     azimuth, _, _ = _GEOD.inv(lon0, lat0, lon1, lat1)
     return float(azimuth) % 360.0
 
@@ -164,8 +167,10 @@ def fault_section(name: str, geometry: sources.Plane | sources.Fault) -> dict[st
         The GeoJSON `Feature`.
     """
     planes = [geometry] if isinstance(geometry, sources.Plane) else geometry.planes
+    crs = geometry.crs
     # Consecutive planes share a trace corner, so the whole trace is the first plane's
-    # near corner followed by every plane's far one. `bounds` are NZTM (y, x, depth).
+    # near corner followed by every plane's far one. `bounds` are (easting, northing,
+    # depth) in the source's CRS.
     trace = np.vstack([planes[0].bounds[0]] + [plane.bounds[1] for plane in planes])[
         :, :2
     ]
@@ -173,19 +178,19 @@ def fault_section(name: str, geometry: sources.Plane | sources.Fault) -> dict[st
 
     # The generator measures its dip direction 1 km out from the trace's middle point,
     # as a true azimuth, and projects it. The first plane's top-to-bottom vector is that
-    # direction in NZTM, so it is read back as an azimuth from the same point. nshmdb
-    # turns a section's dip direction into an NZTM bearing at each plane's own start, so
-    # its planes hang from vectors a grid convergence apart, and the generator's bottom
-    # corners can sit metres from theirs: far inside a subfault.
+    # direction in the source's CRS, so it is read back as an azimuth from the same
+    # point. nshmdb turns a section's dip direction into a grid bearing at each plane's
+    # own start, so its planes hang from vectors a grid convergence apart, and the
+    # generator's bottom corners can sit metres from theirs: far inside a subfault.
     if abs(dip_deg - 90.0) < VERTICAL_DIP_TOLERANCE_DEG:
-        dip_direction_deg = (_azimuth_deg(trace[0], trace[-1]) + 90.0) % 360.0
+        dip_direction_deg = (_azimuth_deg(trace[0], trace[-1], crs) + 90.0) % 360.0
     else:
         middle = trace[len(trace) // 2]
         heading = planes[0].bounds[-1, :2] - planes[0].bounds[0, :2]
         heading *= 1000.0 / np.linalg.norm(heading)
-        dip_direction_deg = _azimuth_deg(middle, middle + heading)
+        dip_direction_deg = _azimuth_deg(middle, middle + heading, crs)
 
-    located = coordinates.nztm_to_wgs_depth(trace)
+    located = source_crs.projected_to_wgs_depth(trace, crs)
     feature = {
         "type": "Feature",
         "geometry": {
@@ -244,6 +249,7 @@ def point_plane(point: sources.Point) -> sources.Plane:
         point.width,
         strike=point.strike,
         **dip_direction,
+        crs=point.crs,
     )
 
 
