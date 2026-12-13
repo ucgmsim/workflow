@@ -46,8 +46,8 @@ import region_geo
 from IM import ims, konno_ohmachi
 from IM.ims import IM
 from qcore import cli
-from source_modelling import crs as source_crs
 from source_modelling.sources import IsSource, Point
+from workflow import crs as realisation_crs
 from workflow import realisations, sw4
 from workflow.distances import Distances, calculate_distances, locate_hypocentre
 from workflow.realisations import (
@@ -301,7 +301,7 @@ def _to_lon_lat(geometry: shapely.Geometry, crs: pyproj.CRS) -> shapely.Geometry
     shapely.Geometry
         The geometry in (longitude, latitude), the axis order of WKT.
     """
-    _, to_wgs84 = source_crs.transformers(crs)
+    _, to_wgs84 = realisation_crs.transformers(crs)
     # The transformer is `always_xy`: (easting, northing) in, (lon, lat) out.
     return shapely.transform(
         geometry, lambda c: np.column_stack(to_wgs84.transform(c[:, 0], c[:, 1]))

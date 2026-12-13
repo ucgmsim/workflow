@@ -34,7 +34,7 @@ def get_nz_outline_polygon() -> Geometry:
     Geometry
         The land area of New Zealand in `NZ_OUTLINE_CRS` (EPSG:2193), with
         coordinates ordered (easting, northing), the order of
-        `source_modelling.crs` and `workflow.bounding_box.BoundingBox`.
+        `workflow.crs` and `workflow.bounding_box.BoundingBox`.
     """
     islands = region_geo.get_coastline(
         bbox=NZ_MAINLAND_BBOX, crs=NZ_OUTLINE_CRS.to_string()

@@ -135,7 +135,7 @@ def _azimuth_deg(start: np.ndarray, end: np.ndarray, crs: pyproj.CRS) -> float:
     float
         The azimuth at `start`, clockwise from north.
     """
-    (lat0, lon0), (lat1, lon1) = source_crs.projected_to_wgs_depth(
+    (lat0, lon0), (lat1, lon1) = realisation_crs.projected_to_wgs_depth(
         np.vstack([start, end]), crs
     )[:, :2]
     azimuth, _, _ = _GEOD.inv(lon0, lat0, lon1, lat1)
@@ -190,7 +190,7 @@ def fault_section(name: str, geometry: sources.Plane | sources.Fault) -> dict[st
         heading *= 1000.0 / np.linalg.norm(heading)
         dip_direction_deg = _azimuth_deg(middle, middle + heading, crs)
 
-    located = source_crs.projected_to_wgs_depth(trace, crs)
+    located = realisation_crs.projected_to_wgs_depth(trace, crs)
     feature = {
         "type": "Feature",
         "geometry": {

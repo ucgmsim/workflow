@@ -1,0 +1,145 @@
+"""Tests for `workflow.crs`, a realisation's projected CRS."""
+
+import numpy as np
+import pyproj
+import pytest
+
+from source_modelling import crs as source_crs
+from workflow import crs
+
+# `workflow.crs` duplicates part of `source_modelling.crs` on purpose. These
+# tests hold each copy equal to its counterpart on random points, so the two
+# cannot drift apart silently.
+
+DRIFT_CASES = [
+    (pyproj.CRS.from_epsg(2193), (-41.0, 173.0)),
+    (pyproj.CRS.from_epsg(32719), (-33.0, -70.5)),
+    # A transverse Mercator centred on an event, with no authority code.
+    (
+        pyproj.CRS(
+            "+proj=tmerc +lat_0=-33 +lon_0=-70.5 +k=1 +x_0=0 +y_0=0 +ellps=WGS84"
+            " +units=m +no_defs +type=crs"
+        ),
+        (-33.0, -70.5),
+    ),
+]
+"""CRSs to compare the copies in, each with the centre of the points."""
+
+
+def random_lat_lon_depth(
+    centre: tuple[float, float], shape: tuple[int, ...], seed: int
+) -> np.ndarray:
+    """Random (lat, lon, depth) within 4 degrees of a centre."""
+    rng = np.random.default_rng(seed)
+    points = np.empty((*shape, 3))
+    points[..., 0] = centre[0] + rng.uniform(-4.0, 4.0, shape)
+    points[..., 1] = centre[1] + rng.uniform(-4.0, 4.0, shape)
+    points[..., 2] = rng.uniform(0.0, 40_000.0, shape)
+    return points
+
+
+def test_default_crs_is_source_modellings() -> None:
+    assert crs.DEFAULT_CRS == source_crs.DEFAULT_CRS
+    assert crs.DEFAULT_CRS.srs == source_crs.DEFAULT_CRS.srs
+
+
+@pytest.mark.parametrize(("projected_crs", "centre"), DRIFT_CASES)
+@pytest.mark.parametrize("shape", [(), (1,), (500,)])
+@pytest.mark.parametrize("columns", [2, 3])
+def test_conversions_match_source_modelling(
+    projected_crs: pyproj.CRS,
+    centre: tuple[float, float],
+    shape: tuple[int, ...],
+    columns: int,
+) -> None:
+    """Both directions are bit-identical to `source_modelling.crs`."""
+    lat_lon = random_lat_lon_depth(centre, shape, seed=len(shape) + columns)[
+        ..., :columns
+    ]
+    projected = crs.wgs_depth_to_projected(lat_lon, projected_crs)
+    np.testing.assert_array_equal(
+        projected, source_crs.wgs_depth_to_projected(lat_lon, projected_crs)
+    )
+    np.testing.assert_array_equal(
+        crs.projected_to_wgs_depth(projected, projected_crs),
+        source_crs.projected_to_wgs_depth(projected, projected_crs),
+    )
+
+
+@pytest.mark.parametrize(("projected_crs", "centre"), DRIFT_CASES)
+def test_transformers_match_source_modelling(
+    projected_crs: pyproj.CRS, centre: tuple[float, float]
+) -> None:
+    lat, lon = random_lat_lon_depth(centre, (200,), seed=1)[:, :2].T
+    ours, theirs = (
+        crs.transformers(projected_crs),
+        source_crs.transformers(projected_crs),
+    )
+    easting, northing = ours[0].transform(lon, lat)
+    np.testing.assert_array_equal((easting, northing), theirs[0].transform(lon, lat))
+    np.testing.assert_array_equal(
+        ours[1].transform(easting, northing), theirs[1].transform(easting, northing)
+    )
+    # Cached per CRS, like source_modelling's.
+    assert crs.transformers(projected_crs) is ours
+
+
+def test_conversion_defaults_to_nztm() -> None:
+    lat_lon = random_lat_lon_depth((-41.0, 173.0), (50,), seed=2)
+    np.testing.assert_array_equal(
+        crs.wgs_depth_to_projected(lat_lon),
+        source_crs.wgs_depth_to_projected(lat_lon),
+    )
+    projected = crs.wgs_depth_to_projected(lat_lon)
+    np.testing.assert_array_equal(
+        crs.projected_to_wgs_depth(projected),
+        source_crs.projected_to_wgs_depth(projected),
+    )
+
+
+def test_conversions_refuse_swapped_axes_like_source_modelling() -> None:
+    """Both copies refuse (lon, lat) given as (lat, lon), and the reverse."""
+    lon_lat = np.array([172.6, -43.5])
+    for convert in (crs.wgs_depth_to_projected, source_crs.wgs_depth_to_projected):
+        with pytest.raises(ValueError, match="lon, lat instead of lat, lon"):
+            convert(lon_lat)
+    northing_easting = np.array([1e30, 1e30])
+    for convert in (crs.projected_to_wgs_depth, source_crs.projected_to_wgs_depth):
+        with pytest.raises(ValueError, match="northing, easting"):
+            convert(northing_easting)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "EPSG:2193",
+        2193,
+        "EPSG:32719",
+        pyproj.CRS.from_epsg(2193),
+        *(case[0] for case in DRIFT_CASES),
+    ],
+)
+def test_validate_crs_matches_source_modelling(
+    value: str | int | pyproj.CRS,
+) -> None:
+    assert crs.validate_crs(value) == source_crs.validate_crs(value)
+
+
+@pytest.mark.parametrize("value", ["EPSG:4326", 4326])
+def test_validate_crs_refuses_a_geographic_crs_like_source_modelling(
+    value: str | int,
+) -> None:
+    for validate in (crs.validate_crs, source_crs.validate_crs):
+        with pytest.raises(ValueError, match="must be a projected CRS"):
+            validate(value)
+
+
+def test_distance_m_measures_in_the_crs() -> None:
+    a = random_lat_lon_depth((-41.0, 173.0), (100,), seed=3)
+    b = random_lat_lon_depth((-41.0, 173.0), (100,), seed=4)
+    expected = np.linalg.norm(
+        source_crs.wgs_depth_to_projected(a, crs.DEFAULT_CRS)
+        - source_crs.wgs_depth_to_projected(b, crs.DEFAULT_CRS),
+        axis=-1,
+    )
+    np.testing.assert_array_equal(crs.distance_m(a, b, crs.DEFAULT_CRS), expected)

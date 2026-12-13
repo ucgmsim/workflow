@@ -65,7 +65,6 @@ import pyproj
 import typer
 
 from qcore import cli
-from source_modelling import crs as source_crs
 from workflow import crs as realisation_crs
 from workflow import log_utils, sw4
 
@@ -1264,11 +1263,11 @@ def _describe_corners(
     """Report the geographic position of the model's four corners."""
     try:
         offsets = np.array([(0.0, 0.0), (x_m, 0.0), (0.0, y_m), (x_m, y_m)])
-        projected = source_crs.wgs_depth_to_projected(
+        projected = realisation_crs.wgs_depth_to_projected(
             np.array([lat, lon]), crs
         ) + offsets @ sw4.grid_axes(azimuth)
         eastings, northings = projected.T
-        corners = source_crs.projected_to_wgs_depth(projected, crs)
+        corners = realisation_crs.projected_to_wgs_depth(projected, crs)
     except ValueError as exc:
         yield Finding.skip(
             f"cannot place the model corners geographically: {exc}", lon=lon, lat=lat

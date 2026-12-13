@@ -7,7 +7,7 @@ import pytest
 import srf
 import typer
 
-from source_modelling import crs as source_crs
+from workflow import crs as realisation_crs
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import DomainParameters, RealisationMetadata, Resolution
@@ -39,7 +39,7 @@ def _write_inputs(
     domain_parameters.write_to_realisation(realisation_ffp)
     Resolution(resolution=RESOLUTION_KM).write_to_realisation(realisation_ffp)
 
-    lat_lon = source_crs.projected_to_wgs_depth(trace, domain.crs)
+    lat_lon = realisation_crs.projected_to_wgs_depth(trace, domain.crs)
     n = len(lat_lon)
     values = {
         "lon": lat_lon[:, 1],

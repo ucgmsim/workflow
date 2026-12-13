@@ -11,9 +11,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from source_modelling import magnitude_scaling, sources
-from source_modelling.crs import DEFAULT_CRS
 from workflow import defaults
 from workflow.bounding_box import BoundingBox
+from workflow.crs import DEFAULT_CRS
 from workflow.realisations import (
     Magnitudes,
     Rakes,
