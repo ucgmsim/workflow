@@ -9,8 +9,7 @@ import shapely
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
-from workflow import crs as realisation_crs
-from workflow import utils
+from workflow import crs, utils
 
 
 def test_get_available_cores_slurm_cpus_on_node() -> None:
@@ -65,9 +64,7 @@ def test_get_nz_outline_polygon_real_coastline(
 ) -> None:
     """The outline is EPSG:2193 (easting, northing) and covers NZ."""
     point = shapely.Point(
-        realisation_crs.wgs_depth_to_projected(
-            np.array([lat, lon]), utils.NZ_OUTLINE_CRS
-        )
+        crs.wgs_depth_to_projected(np.array([lat, lon]), utils.NZ_OUTLINE_CRS)
     )
     assert shapely.contains(utils.get_nz_outline_polygon(), point) == on_land
 
