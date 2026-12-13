@@ -23,10 +23,9 @@ from rupture_generator.formats import fields
 from rupture_generator.geometry import geometry_from_geojson
 from rupture_generator.rupture.generator import first_arrival, generate
 from rupture_generator.rupture.source import magnitude_from_moment
-from source_modelling import crs as source_crs
 from source_modelling import sources, srf
 from source_modelling.magnitude_scaling import BoldM
-from workflow import defaults, velocity_model
+from workflow import crs, defaults, velocity_model
 from workflow.realisations import (
     HFConfig,
     Magnitudes,
@@ -196,7 +195,7 @@ def test_generated_rupture_matches_realisation(tmp_path: Path, initial: str) -> 
     segment = drawn[initial]
     centres = segment.geometry.centres
     first = np.unravel_index(np.argmin(segment.onset_s), segment.onset_s.shape)
-    hypocentre = source_crs.wgs_depth_to_projected(
+    hypocentre = crs.wgs_depth_to_projected(
         faults[initial].fault_coordinates_to_wgs_depth_coordinates(
             np.array([0.3, 0.6])
         ),
@@ -229,7 +228,7 @@ def test_point_source_is_drawn_on_its_patch(dip: float) -> None:
     assert plane.dip == pytest.approx(dip)
     assert plane.top_m == pytest.approx(point.top_m)
     np.testing.assert_allclose(
-        source_crs.wgs_depth_to_projected(plane.centroid, plane.crs),
+        crs.wgs_depth_to_projected(plane.centroid, plane.crs),
         point.bounds,
         atol=1.0,
     )
@@ -586,9 +585,9 @@ def test_fields_carry_the_velocity_model_and_each_source(
     assert fields_ffp.with_suffix(".toml").exists()
 
     points = fields.read_points(fields_ffp)
-    easting, northing, depth = source_crs.wgs_depth_to_projected(
+    easting, northing, depth = crs.wgs_depth_to_projected(
         np.c_[points.lat_deg, points.lon_deg, points.depth_km * 1000.0],
-        source_crs.DEFAULT_CRS,
+        crs.DEFAULT_CRS,
     ).T
     # SW4 hangs the SRF's depths from the topography, so the rock is read at the
     # ground's elevation (positive down) plus each point's depth.
@@ -598,6 +597,7 @@ def test_fields_carry_the_velocity_model_and_each_source(
     assert np.median(ground) < -50.0  # inland and above sea level, so it matters
     expected = velocity_model.point_query(
         nzcvm_settings,
+        crs.DEFAULT_CRS,
         shapely.MultiPoint(np.c_[easting, northing]).convex_hull.buffer(1000.0),
         exclude=(BackusAveragedLayerConfig,),
     )(easting, northing, ground + depth)

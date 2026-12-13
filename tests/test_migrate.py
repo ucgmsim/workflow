@@ -10,7 +10,7 @@ import schema
 from rich.console import RenderableType
 from typer.testing import CliRunner, Result
 
-from workflow import defaults, realisations
+from workflow import defaults, realisations, sw4
 from workflow.defaults import DefaultsVersion
 from workflow.scripts import migrate
 from workflow.scripts.migrate import Action
@@ -574,3 +574,92 @@ def test_check_passes_for_segment_tables(tmp_path: Path) -> None:
     assert prompter.asked == []
     assert result.migrated == data
     assert run_cli(path, "--check").exit_code == 0
+
+
+# SW4 grid projection
+
+
+def realisation_with_grid_projection() -> dict[str, Any]:
+    """A realisation on the current defaults, with its SW4 grid projection written
+    out as the defaults held it before it was derived from the domain's CRS."""
+    sections = copy.deepcopy(migrate._default_sections(NEW))
+    grid = next(
+        command for command in sections["sw4"]["commands"] if command["name"] == "grid"
+    )
+    grid["parameters"] = {
+        "proj": "tmerc",
+        "ellps": "GRS80",
+        "lon_p": 173.0,
+        "lat_p": 0.0,
+        "scale": 0.9996,
+    }
+    return {
+        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        **sections,
+    }
+
+
+def test_the_grid_projection_is_removed(tmp_path: Path) -> None:
+    """The SW4 grid's projection now comes from the domain's CRS."""
+    path = write(tmp_path / "realisation.json", realisation_with_grid_projection())
+
+    result = run_migrate(Answers(), path)
+
+    assert not result.errors
+    (grid,) = [
+        command
+        for command in result.migrated["sw4"]["commands"]
+        if command["name"] == "grid"
+    ]
+    assert not set(grid.get("parameters", {})) & sw4.GRID_PROJECTION_KEYS
+    assert any("removed the grid projection" in change for change in result.changes)
+
+    # Written, it needs no further migration.
+    assert run_cli(path, "--yes").exit_code == 0
+    assert run_cli(path, "--check").exit_code == 0
+
+
+def test_check_fails_with_a_grid_projection(tmp_path: Path) -> None:
+    """Up to date in every other value, a grid projection still needs removing."""
+    data = realisation_with_grid_projection()
+    path = write(tmp_path / "realisation.json", data)
+    result = run_cli(path, "--check")
+    assert result.exit_code == 1, result.output
+    assert read(path) == data
+
+
+def test_realisation_without_a_region_needs_no_migration(tmp_path: Path) -> None:
+    """A realisation written before the region existed is in nz as it stands."""
+    data = {
+        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        **copy.deepcopy(migrate._default_sections(NEW)),
+    }
+    path = write(tmp_path / "realisation.json", data)
+    assert run_cli(path, "--check").exit_code == 0
+    assert realisations.RealisationMetadata.read_from_realisation(path).region == "nz"
+
+
+def test_realisation_keeps_its_region(tmp_path: Path) -> None:
+    data = {
+        "metadata": {
+            "name": "event",
+            "version": "1",
+            "defaults_version": str(NEW),
+            "region": "global",
+        },
+        **copy.deepcopy(migrate._default_sections(NEW)),
+    }
+    path = write(tmp_path / "realisation.json", data)
+    assert run_cli(path, "--check").exit_code == 0
+    assert run_cli(path, "--yes").exit_code == 0
+    assert read(path)["metadata"]["region"] == "global"
+
+
+def test_a_malformed_sw4_command_is_reported(tmp_path: Path) -> None:
+    """A command that is not a dictionary is the schema check's error to report,
+    not a crash in removing the grid projection."""
+    data = realisation_with_grid_projection()
+    data["sw4"]["commands"].append("grid")
+    path = write(tmp_path / "realisation.json", data)
+    result = run_migrate(Answers(), path)
+    assert any("sw4" in error for error in result.errors)

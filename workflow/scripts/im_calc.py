@@ -46,8 +46,8 @@ import region_geo
 from IM import ims, konno_ohmachi
 from IM.ims import IM
 from qcore import cli
-from source_modelling import crs as source_crs
 from source_modelling.sources import IsSource, Point
+from workflow import crs as realisation_crs
 from workflow import realisations, sw4
 from workflow.distances import Distances, calculate_distances, locate_hypocentre
 from workflow.realisations import (
@@ -79,7 +79,7 @@ COORDINATE_METADATA = {
         "description": "Depth to the 2.5 km/s shear-wave velocity horizon",
         "units": "km",
     },
-    "backarc": {"description": "In the back-arc (NZ NSHM 2022 polygon)"},
+    "backarc": {"description": "In the back-arc polygon of the realisation's region"},
     "epi": {"description": "Epicentral distance", "units": "km"},
     "hyp": {"description": "Hypocentral distance", "units": "km"},
     "rrup": {"description": "Rupture distance", "units": "km"},
@@ -301,7 +301,7 @@ def _to_lon_lat(geometry: shapely.Geometry, crs: pyproj.CRS) -> shapely.Geometry
     shapely.Geometry
         The geometry in (longitude, latitude), the axis order of WKT.
     """
-    _, to_wgs84 = source_crs.transformers(crs)
+    _, to_wgs84 = realisation_crs.transformers(crs)
     # The transformer is `always_xy`: (easting, northing) in, (lon, lat) out.
     return shapely.transform(
         geometry, lambda c: np.column_stack(to_wgs84.transform(c[:, 0], c[:, 1]))
@@ -442,7 +442,9 @@ class SiteParameters:
     z2pt5: xr.DataArray
     """Depth to the 2.5 km/s shear-wave velocity horizon (km)."""
     backarc: xr.DataArray
-    """Whether the station is in the back-arc (NZ NSHM 2022 polygon)."""
+    """Whether the station is in the back-arc polygon of the realisation's region
+    (`region_geo.in_backarc`: for ``nz`` the 2022 NZ NSHM polygon). False for
+    every station in a region without one."""
 
     def as_dict(self) -> dict[str, xr.DataArray]:
         """Map site parameter name to per-station values.
@@ -457,7 +459,7 @@ class SiteParameters:
         }
 
 
-def read_site_parameters(broadband: xr.Dataset) -> SiteParameters:
+def read_site_parameters(broadband: xr.Dataset, region: str) -> SiteParameters:
     """Read the site parameters `bb-sim` carries over from the site table.
 
     Parameters
@@ -465,6 +467,9 @@ def read_site_parameters(broadband: xr.Dataset) -> SiteParameters:
     broadband : xr.Dataset
         The broadband waveforms, with per-station `vs30`, `z1pt0` and
         `z2pt5` variables.
+    region : str
+        The realisation's region (`metadata.region`), whose back-arc polygon
+        locates the back-arc stations.
 
     Returns
     -------
@@ -480,7 +485,9 @@ def read_site_parameters(broadband: xr.Dataset) -> SiteParameters:
             for name in ("vs30", "z1pt0", "z2pt5")
         },
         backarc=xr.DataArray(
-            region_geo.in_backarc(broadband["longitude"], broadband["latitude"]),
+            region_geo.in_backarc(
+                broadband["longitude"], broadband["latitude"], region=region
+            ),
             dims="station",
             coords={"station": broadband["station"].values},
         ),
@@ -848,7 +855,7 @@ def calculate_intensity_measures(
         "hypo_depth": source_parameters.hypo_depth,
     } | _supergrid_attributes(broadband, supergrid)
 
-    site_parameters = read_site_parameters(broadband)
+    site_parameters = read_site_parameters(broadband, metadata.region)
     if metadata.event_time is not None:
         attributes["event_time"] = metadata.event_time.isoformat()
 

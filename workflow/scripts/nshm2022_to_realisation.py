@@ -14,7 +14,7 @@ Inputs
 
 Outputs
 -------
-A realisation file containing:
+A realisation file in EPSG:2193 (NZTM2000), the CRS of the NSHM 2022, containing:
 
 1. The definition of all the faults in the the rupture,
 2. A rupture propagation plan (i.e. how the rupture jumps between faults, and where),
@@ -50,6 +50,7 @@ from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import magnitude_scaling, moment, rupture_propagation, sources
 from source_modelling.sources import Fault
+from workflow import crs as realisation_crs
 from workflow import realisations
 from workflow.defaults import DefaultsVersion
 from workflow.log_utils import log_call
@@ -368,6 +369,8 @@ def generate_realisation(
         version="1",
         tag="nshm",
         defaults_version=defaults_version,
+        # The NSHM 2022 is New Zealand's, whatever the default region.
+        region="nz",
     )
 
     realisation_ffp.parent.mkdir(parents=True, exist_ok=True)
@@ -395,6 +398,10 @@ def generate_realisation(
     np.random.seed(seed=seeds.nshm_to_realisation_seed)
     random.seed(seeds.nshm_to_realisation_seed)
     source_config = SourceConfig(dict(faults))
+    # The coverage check every realisation creator runs.
+    realisation_crs.check_sources(
+        source_config.crs, source_config.source_geometries.values()
+    )
 
     rakes = {
         fault_name: fault_info.rake for fault_name, fault_info in faults_info.items()

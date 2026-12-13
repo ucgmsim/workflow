@@ -33,7 +33,7 @@ from rich.padding import Padding
 from rich.text import Text
 
 from qcore import cli
-from workflow import realisations, utils
+from workflow import realisations, sw4, utils
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import Seeds
 
@@ -644,6 +644,48 @@ class MigrationResult:
         return self.migrated != self.original
 
 
+def _strip_grid_projection(data: dict[str, Any]) -> list[str]:
+    """Remove the projection parameters from the SW4 `grid` command, in place.
+
+    `create-sw4-input` derives SW4's grid projection from the domain's CRS
+    (`workflow.sw4.grid_projection`) and refuses a `grid` command that still
+    sets one (`proj`, `ellps`, `lon_p` and so on), as realisations made with
+    the older defaults do. The removal is not optional, and is written only
+    with the rest of the migration, after approval.
+
+    Parameters
+    ----------
+    data : dict[str, Any]
+        The realisation.
+
+    Returns
+    -------
+    list[str]
+        Descriptions of the changes made.
+    """
+    sw4_section = data.get("sw4")
+    commands = sw4_section.get("commands") if isinstance(sw4_section, dict) else None
+    changes = []
+    for command in commands if isinstance(commands, list) else []:
+        # A malformed command is left for the schema check to report.
+        if not isinstance(command, dict) or command.get("name") != "grid":
+            continue
+        parameters = command.get("parameters")
+        if not isinstance(parameters, dict):
+            continue
+        removed = {
+            key: parameters.pop(key)
+            for key in list(parameters)
+            if key in sw4.GRID_PROJECTION_KEYS
+        }
+        if removed:
+            changes.append(
+                f"sw4: removed the grid projection {removed}, now derived from"
+                " the domain's CRS"
+            )
+    return changes
+
+
 def _migrate(
     realisation: Path,
     defaults_version: DefaultsVersion,
@@ -676,6 +718,7 @@ def _migrate(
         data["metadata"]["defaults_version"] = str(defaults_version)
         result.changes.append(f"defaults_version: {old_version} -> {defaults_version}")
 
+    result.changes.extend(_strip_grid_projection(data))
     for config in check_configs:
         key = config._config_key
         if key in new_defaults:

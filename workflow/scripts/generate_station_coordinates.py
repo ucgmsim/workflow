@@ -41,7 +41,7 @@ import shapely
 import typer
 
 from qcore import cli, coordinates
-from source_modelling import crs as source_crs
+from workflow import crs as realisation_crs
 from workflow import log_utils, realisations, sites
 from workflow.realisations import DomainParameters, Resolution
 
@@ -166,7 +166,7 @@ def write_sw4_station_format(
     lat_lon = stations[["latitude", "longitude"]].to_numpy()
     domain = domain_parameters.domain
     # (easting, northing) in the realisation's CRS, the frame of the domain polygon.
-    projected = source_crs.wgs_depth_to_projected(lat_lon, domain.crs)
+    projected = realisation_crs.wgs_depth_to_projected(lat_lon, domain.crs)
     mask = shapely.contains_xy(domain.polygon, projected[:, 0], projected[:, 1])
     stations = sites.validate(stations.loc[mask])
 

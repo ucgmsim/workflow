@@ -122,7 +122,7 @@ def test_empirical_models_see_stations_in_the_backarc() -> None:
             avg_width=16.2,
             hypo_depth=8.0,
         ),
-        im_calc.read_site_parameters(broadband),
+        im_calc.read_site_parameters(broadband, "nz"),
         Distances(rrup=zero, rjb=zero, hyp=zero, epi=zero),
     )
 

@@ -3,7 +3,7 @@
 A bounding box is a rotated rectangle in a projected CRS, the CRS of the
 realisation (EPSG:2193, NZTM2000, for New Zealand). `BoundingBox` is the type
 of `DomainParameters.domain` in realisations. Its `bounds` are
-(easting, northing) in its `crs`, the order of `source_modelling.crs`.
+(easting, northing) in its `crs`, the order of `workflow.crs`.
 
 This module is vendored from `velocity_modelling.bounding_box` in
 velocity-modelling 2026.8.1 (https://github.com/ucgmsim/velocity_modelling,
@@ -37,8 +37,8 @@ import shapely
 from shapely import Polygon
 
 from qcore import geo
-from source_modelling import crs as source_crs
-from source_modelling.crs import DEFAULT_CRS
+from workflow import crs as realisation_crs
+from workflow.crs import DEFAULT_CRS
 
 
 class BoundingBox:
@@ -76,7 +76,7 @@ class BoundingBox:
         crs : pyproj.CRS, default EPSG:2193
             The projected CRS of `bounds`.
         """
-        self.crs = source_crs.validate_crs(crs)
+        self.crs = realisation_crs.validate_crs(crs)
         bounds = np.array(bounds, dtype=np.float64)
         bottom_left_index = int((bounds - np.mean(bounds, axis=0)).sum(axis=1).argmin())
         bounds[[0, bottom_left_index]] = bounds[[bottom_left_index, 0]]
@@ -91,7 +91,7 @@ class BoundingBox:
     @property
     def corners(self) -> np.ndarray:
         """np.ndarray: the corners of the bounding box in (lat, lon) format."""
-        return source_crs.projected_to_wgs_depth(self.bounds, self.crs)
+        return realisation_crs.projected_to_wgs_depth(self.bounds, self.crs)
 
     def pad(
         self,
@@ -191,7 +191,8 @@ class BoundingBox:
         # bearing, in (easting, northing).
         corner_offset = local_offset @ geo.rotation_matrix(np.radians(bearing))
         return cls(
-            source_crs.wgs_depth_to_projected(centroid, crs) + corner_offset, crs=crs
+            realisation_crs.wgs_depth_to_projected(centroid, crs) + corner_offset,
+            crs=crs,
         )
 
     @classmethod
@@ -255,14 +256,16 @@ class BoundingBox:
             The bounding box represented by these corners.
         """
         return cls(
-            source_crs.wgs_depth_to_projected(np.asarray(corner_coordinates), crs),
+            realisation_crs.wgs_depth_to_projected(np.asarray(corner_coordinates), crs),
             crs=crs,
         )
 
     @property
     def origin(self) -> npt.NDArray[np.float64]:
         """np.ndarray: The origin (centre) of the bounding box, (lat, lon)."""
-        return source_crs.projected_to_wgs_depth(np.mean(self.bounds, axis=0), self.crs)
+        return realisation_crs.projected_to_wgs_depth(
+            np.mean(self.bounds, axis=0), self.crs
+        )
 
     @property
     def extent_x(self) -> np.float64:
@@ -294,17 +297,32 @@ class BoundingBox:
         from the origin to the point half the y-extent away along `bearing`.
         This is the rotation EMOD3D's spherical projection
         (`qcore.coordinates.SphericalProjection`) takes, so EMOD3D's grid
-        agrees with the box.
+        agrees with the box. A projected grid (SW4, NZCVM) takes
+        `true_bearing` instead.
         """
         origin_projected = np.mean(self.bounds, axis=0)
         bearing = np.radians(self.bearing)
-        heading = source_crs.projected_to_wgs_depth(
+        heading = realisation_crs.projected_to_wgs_depth(
             origin_projected
             + self.extent_y / 2 * 1000 * np.array([np.sin(bearing), np.cos(bearing)]),
             self.crs,
         )
         origin = self.origin
         return geo.ll_bearing(origin[1], origin[0], heading[1], heading[0])
+
+    @property
+    def true_bearing(self) -> float:
+        """float: The WGS84 azimuth of the box's y-direction at its origin.
+
+        `bearing` plus the grid convergence of `crs` at the origin
+        (`workflow.crs.grid_to_true_bearing`). NZCVM turns an azimuth
+        back into a grid bearing with the same convergence, so a grid placed
+        at `origin` with this azimuth has exactly the box's orientation in
+        `crs`.
+        """
+        return realisation_crs.grid_to_true_bearing(
+            self.origin, float(self.bearing), self.crs
+        )
 
     @property
     def area(self) -> np.float64:

@@ -2671,16 +2671,16 @@ wheels = [
 
 [[package]]
 name = "region-geo"
-version = "2026.12.1"
+version = "2026.12.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "geopandas" },
     { name = "numpy" },
     { name = "shapely" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/07/9e37f85fcad6385225c8c7ccf597502559470e1f829d44c8e4d97fbf6377/region_geo-2026.12.1.tar.gz", hash = "sha256:514a85295225baa6731ced3119fc6dffe15d75fc70d6fc2427dccd80f5ac0f16", size = 9090726, upload-time = "2026-12-01T01:51:15.621Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/75/71/411fffefa9c20406d3fe251ba8738cecf1c261a07851c95f437ca6e8fdbd/region_geo-2026.12.2.tar.gz", hash = "sha256:2d221b02f8a3a383efec2a405b941dd44f91387fb86e7ef2973085d6af87e61b", size = 13064200, upload-time = "2026-12-11T00:52:23.345Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c1/23/e909a29792dd301981ad900eed84f6efa139efb2019df7888df1f975a4e7/region_geo-2026.12.1-py3-none-any.whl", hash = "sha256:c39e4552e5c0b3e5185d26f06df807005afbba84add2e36c4f53894f0f5ca0d6", size = 8985316, upload-time = "2026-12-01T01:51:13.423Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/9e/b292e43d82ff977deb7a56457d1a1877a4862c091b3490e7204d1cc8f1dc/region_geo-2026.12.2-py3-none-any.whl", hash = "sha256:fb947b0fd97a3cb8276a6574781f2c9dd947e22b0bb7a30906e9b746bf76e9bb", size = 12959252, upload-time = "2026-12-11T00:52:21.01Z" },
 ]
 
 [[package]]
@@ -3275,18 +3275,6 @@ wheels = [
 ]
 
 [[package]]
-name = "types-requests"
-version = "2.33.0.20261030"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "urllib3" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a6/15/63ec82f647272ae3df5124def156344ab8856d29d8c4931947f1f15c003b/types_requests-2.33.0.20261030.tar.gz", hash = "sha256:42d75eb02ed0f8220904c8fc08d3129742e7fce42fd5cf706395c8bb4c0ad990", size = 25538, upload-time = "2026-10-30T07:50:39.413Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/35/77ed86be430bd179d34905d62cdb5ba6747c635737092088fcf03c753c61/types_requests-2.33.0.20261030-py3-none-any.whl", hash = "sha256:06cfc2e92399bf46eda78a65cd0e2203d29ebbeede78b4ab0a5922f749ce1492", size = 21450, upload-time = "2026-10-30T07:50:38.247Z" },
-]
-
-[[package]]
 name = "types-shapely"
 version = "2.1.0.20261030"
 source = { registry = "https://pypi.org/simple" }
@@ -3426,7 +3414,6 @@ dependencies = [
     { name = "qcore-utils", extra = ["cli"] },
     { name = "questionary" },
     { name = "region-geo" },
-    { name = "requests" },
     { name = "rich" },
     { name = "rupture-generator" },
     { name = "schema" },
@@ -3462,7 +3449,6 @@ types = [
     { name = "pandas-stubs" },
     { name = "scipy-stubs" },
     { name = "types-geopandas" },
-    { name = "types-requests" },
 ]
 
 [package.metadata]
@@ -3489,8 +3475,7 @@ requires-dist = [
     { name = "pyyaml" },
     { name = "qcore-utils", extras = ["cli"], specifier = ">=2026.10.1" },
     { name = "questionary", specifier = ">=2.1.1" },
-    { name = "region-geo", specifier = ">=2026.12.1" },
-    { name = "requests" },
+    { name = "region-geo", specifier = ">=2026.12.2" },
     { name = "rich", specifier = ">=14.3.2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.5" },
     { name = "rupture-generator", specifier = ">=2026.12.1" },
@@ -3506,7 +3491,6 @@ requires-dist = [
     { name = "ty", marker = "extra == 'dev'", specifier = ">=0.0.75" },
     { name = "typer" },
     { name = "types-geopandas", marker = "extra == 'types'" },
-    { name = "types-requests", marker = "extra == 'types'" },
     { name = "ucgmsim-gmm", specifier = ">=2026.11.1" },
     { name = "ucgmsim-imdb", specifier = ">=2026.10.1" },
     { name = "ucgmsim-srf", specifier = ">=2026.10.2" },

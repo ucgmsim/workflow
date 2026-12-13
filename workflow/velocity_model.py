@@ -19,12 +19,10 @@ from nzcvm.models.surface import Surface
 
 from workflow.realisations import NZCVMSettings
 
-NZTM_EPSG = 2193
-"""The projected CRS (NZTM2000) the workflow places NZCVM grids in."""
-
 type PointQuery = Callable[[np.ndarray, np.ndarray, np.ndarray], dict[str, np.ndarray]]
-"""Given NZTM x (easting) and y (northing) and elevation z, all in metres with z
-positive down, each component (`vs`, `rho`, ...) in NZCVM's units, shaped like x."""
+"""Given x (easting) and y (northing) in the realisation's CRS and elevation z, all in
+metres with z positive down, each component (`vs`, `rho`, ...) in NZCVM's units, shaped
+like x."""
 
 
 def layers(
@@ -57,6 +55,7 @@ def layers(
 
 def point_query(
     settings: NZCVMSettings,
+    crs: pyproj.CRS,
     geometry: shapely.Geometry,
     exclude: tuple[type[LayerConfig], ...] = (),
     below_ground: bool = False,
@@ -71,8 +70,12 @@ def point_query(
     ----------
     settings : NZCVMSettings
         The realisation's NZCVM settings.
+    crs : pyproj.CRS
+        The realisation's CRS, which the query's x and y and `geometry` are in.
+        NZCVM reads its surface in the same CRS.
     geometry : shapely.Geometry
-        NZTM outline every queried point lies in, which picks the models to load.
+        Outline every queried point lies in, (easting, northing) in `crs`, which
+        picks the models to load.
     exclude : tuple of type
         Layer config types to leave out of the pipeline.
     below_ground : bool
@@ -87,7 +90,7 @@ def point_query(
     """
     pipeline = build_pipeline(geometry, layers(settings, exclude))
     surface = Surface.load(settings.surface)
-    projection = Projection(crs=pyproj.CRS(NZTM_EPSG))
+    projection = Projection(crs=crs)
 
     def query(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> dict[str, np.ndarray]:
         shape = np.broadcast_shapes(np.shape(x), np.shape(y), np.shape(z))
