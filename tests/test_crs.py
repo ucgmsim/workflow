@@ -143,3 +143,40 @@ def test_distance_m_measures_in_the_crs() -> None:
         axis=-1,
     )
     np.testing.assert_array_equal(crs.distance_m(a, b, crs.DEFAULT_CRS), expected)
+
+
+@pytest.mark.parametrize("value", ["EPSG:2193", 2193, pyproj.CRS.from_epsg(2193)])
+def test_parse_crs_reads_nztm(value: str | int | pyproj.CRS) -> None:
+    assert crs.parse_crs(value) == crs.DEFAULT_CRS
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "EPSG:2193",
+        "EPSG:32719",
+        # A transverse Mercator centred on an event, with no authority code.
+        (
+            "+proj=tmerc +lat_0=-33 +lon_0=-70.5 +k=1 +x_0=0 +y_0=0 +ellps=WGS84"
+            " +units=m +no_defs +type=crs"
+        ),
+    ],
+)
+def test_crs_round_trips_through_its_string(value: str) -> None:
+    """A realisation stores its CRS as a string and reads back an equal one."""
+    original = crs.parse_crs(value)
+    stored = crs.crs_to_string(original)
+    assert crs.parse_crs(stored) == original
+
+
+def test_crs_to_string_prefers_the_authority_code() -> None:
+    assert crs.crs_to_string(pyproj.CRS.from_epsg(2193)) == "EPSG:2193"
+    custom = pyproj.CRS("+proj=tmerc +lon_0=-70.5 +ellps=WGS84 +units=m")
+    assert crs.crs_to_string(custom).startswith("PROJCRS[")
+
+
+@pytest.mark.parametrize("value", ["EPSG:4326", "not a crs", "EPSG:2272"])
+def test_parse_crs_refuses_what_is_not_projected_in_metres(value: str) -> None:
+    """Geographic CRSs, nonsense and US-foot state planes are refused."""
+    with pytest.raises(ValueError):
+        crs.parse_crs(value)

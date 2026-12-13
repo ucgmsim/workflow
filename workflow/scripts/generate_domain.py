@@ -40,7 +40,6 @@ import typer
 import gm_models
 from gm_models.constants import TectType
 from qcore import cli
-from source_modelling import crs as source_crs
 from source_modelling import magnitude_scaling, moment, sources
 from workflow import bounding_box, log_utils, realisations, sw4, utils
 from workflow.bounding_box import BoundingBox
@@ -502,7 +501,8 @@ def estimate_domain(
         the estimated surface distance for the given magnitudes, in the
         sources' CRS.
     """
-    crs = source_crs.check_same_crs(*source_config.source_geometries.values())
+    # The domain is in the sources' CRS.
+    crs = source_config.crs
     # This polygon includes all the faults corners + a variable
     # (default 2km) fault buffer. This polygon must be included in the
     # domain.

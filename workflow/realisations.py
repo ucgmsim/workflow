@@ -6,6 +6,12 @@ done directly with the schema. More complicated input checking (for
 example, that the rupture propagation defines a tree with one root
 node) should be done outside this module. This is to avoid having this
 module become an "everything" module.
+
+The file keeps every position in latitude and longitude. The sections with
+projected geometry, the sources (`SourceConfig`) and the domain
+(`DomainParameters`), each name the projected CRS they are projected into in
+their own `crs` key, EPSG:2193 (NZTM2000) when it is absent (see
+`workflow.crs`). The stages that combine them check that they agree.
 """
 
 import dataclasses
@@ -23,16 +29,19 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+import pyproj
 from nzcvm.coordinates import Coordinate
 from schema import Schema
 
 from gm_models.constants import TectType
 from IM import im_calculation
 from site_calculation.backarc import BackarcModel
+from source_modelling import crs as source_crs
 from source_modelling import moment, sources
 from source_modelling.magnitude_scaling import BoldM
 from source_modelling.rupture_propagation import JumpPair
 from source_modelling.sources import IsSource
+from workflow import crs as realisation_crs
 from workflow import defaults, schemas, utils
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
@@ -489,7 +498,27 @@ class SourceConfig(RealisationConfiguration):
     _schema: ClassVar[Schema] = schemas.SOURCE_SCHEMA
 
     source_geometries: dict[str, IsSource]
-    """Dictionary mapping source names to their definitions."""
+    """Dictionary mapping source names to their definitions, in `crs`."""
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS
+    """The projected CRS the sources are in (see `workflow.crs`). EPSG:2193
+    (NZTM2000) by default."""
+
+    def __post_init__(self) -> None:
+        """Check that every source is in `crs`.
+
+        Raises
+        ------
+        ValueError
+            If a source is in another CRS.
+        """
+        if not self.source_geometries:
+            return
+        sources_crs = source_crs.check_same_crs(*self.source_geometries.values())
+        if sources_crs != self.crs:
+            raise ValueError(
+                f"The sources are in {realisation_crs.describe(sources_crs)}, but"
+                f" the source configuration is in {realisation_crs.describe(self.crs)}."
+            )
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -522,7 +551,10 @@ class SourceConfig(RealisationConfiguration):
                     "type": "fault",
                     "corners": to_name_coordinate_dictionary(geometry.corners),
                 }
-        return {"source_geometries": config_dict}
+        return {
+            "crs": realisation_crs.crs_to_string(self.crs),
+            "source_geometries": config_dict,
+        }
 
 
 @dataclasses.dataclass
@@ -1074,11 +1106,22 @@ class DomainParameters(RealisationConfiguration):
     _schema: ClassVar[Schema] = schemas.DOMAIN_SCHEMA
 
     domain: BoundingBox
-    """The bounding box for the domain."""
+    """The bounding box for the domain, in `crs`."""
     depth: float
     """The depth of the domain (in kilometres)."""
     duration: float
     """The simulation duration (in seconds)."""
+
+    @property
+    def crs(self) -> pyproj.CRS:
+        """The projected CRS the domain is in: its bounding box's CRS.
+
+        Returns
+        -------
+        pyproj.CRS
+            The domain's CRS, stored in the section's `crs` key.
+        """
+        return self.domain.crs
 
     def nx(self, resolution: float) -> int:
         """Calculate the number of point in the x-direction in the simulation domain.
@@ -1141,6 +1184,7 @@ class DomainParameters(RealisationConfiguration):
         param_dict["domain"] = to_name_coordinate_dictionary(
             self.domain.corners,
         )
+        param_dict["crs"] = realisation_crs.crs_to_string(self.crs)
         return param_dict
 
 

@@ -724,8 +724,9 @@ def generate_rupture(realisation_ffp: Path, fields_ffp: Path) -> None:
     drawn = generate(
         scenario.realisation,
         nzcvm_medium(
+            # The nodes are in the rupture file's CRS, the sources' CRS.
             nzcvm_query(
-                settings, realisation_crs.DEFAULT_CRS, np.concatenate(nodes_km) * 1000.0
+                settings, scenario.realisation.crs, np.concatenate(nodes_km) * 1000.0
             )
         ),
         scenario.sources,

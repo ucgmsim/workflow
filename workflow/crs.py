@@ -1,8 +1,13 @@
 """The projected CRS of a realisation.
 
-Every realisation is in one projected CRS, EPSG:2193 (NZTM2000) for New
-Zealand. Its sources and its domain are projected into it, and every stage
-that measures or grids in metres does so in it.
+The realisation sections with projected geometry, the sources and the
+domain, each store the projected CRS they are projected into (`SourceConfig.crs`,
+`DomainParameters.crs`), EPSG:2193 (NZTM2000) by default. Every stage that
+measures or grids in metres does so in that CRS, and the stages that combine
+the sources and the domain check that they agree (`check_same`).
+
+This module reads and writes a CRS, and converts coordinates into and out of
+it.
 
 Conventions: projected coordinates are (easting, northing[, depth]) and WGS84
 coordinates are (lat, lon[, depth]). Depth is in metres and passes through
@@ -190,6 +195,39 @@ def projected_to_wgs_depth(
     return wgs
 
 
+def parse_crs(crs: pyproj.CRS | str | int) -> pyproj.CRS:
+    """Read a realisation CRS, refusing one that is not projected in metres.
+
+    Parameters
+    ----------
+    crs : pyproj.CRS | str | int
+        Anything `pyproj.CRS.from_user_input` reads, such as ``"EPSG:2193"``,
+        ``2193``, a WKT string or a PROJ string.
+
+    Returns
+    -------
+    pyproj.CRS
+        The CRS.
+
+    Raises
+    ------
+    ValueError
+        If `crs` is not a CRS, is not projected, or measures its axes in
+        anything but metres.
+    """
+    try:
+        parsed = validate_crs(crs)
+    except pyproj.exceptions.CRSError as error:
+        raise ValueError(f"{crs!r} is not a CRS: {error}") from error
+    units = sorted({axis.unit_name for axis in parsed.axis_info})
+    if units != ["metre"]:
+        raise ValueError(
+            f"{describe(parsed)} measures its axes in {', '.join(units)}; a"
+            " realisation's CRS must be in metres."
+        )
+    return parsed
+
+
 def crs_to_string(crs: pyproj.CRS) -> str:
     """Write a CRS as a realisation stores it.
 
@@ -211,6 +249,24 @@ def crs_to_string(crs: pyproj.CRS) -> str:
     if authority is not None:
         return ":".join(authority)
     return crs.to_wkt()
+
+
+def describe(crs: pyproj.CRS) -> str:
+    """Name a CRS for an error message.
+
+    Parameters
+    ----------
+    crs : pyproj.CRS
+        The CRS.
+
+    Returns
+    -------
+    str
+        Its authority code (or PROJ string) and its name.
+    """
+    authority = crs.to_authority()
+    code = ":".join(authority) if authority else crs.to_string()
+    return f"{code} ({crs.name})"
 
 
 def distance_m(

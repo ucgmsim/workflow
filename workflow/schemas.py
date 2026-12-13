@@ -8,6 +8,7 @@ for a description of realisations and the schemas.
 
 import dataclasses
 import datetime
+import functools
 import itertools
 import math
 from enum import IntEnum, StrEnum
@@ -24,6 +25,7 @@ from gm_models.constants import TectType
 from IM import im_calculation
 from site_calculation.backarc import BackarcModel
 from source_modelling import rupture_propagation, sources
+from workflow import crs as realisation_crs
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 
@@ -349,8 +351,12 @@ POINT_SCHEMA = Schema(
                 "dip_dir", description="The dip direction bearing of the point source"
             ): And(NUMBER, _is_valid_bearing),
         },
+        # The section's CRS is a sibling of its sources, so each source
+        # validates to a function that builds it in that CRS (see
+        # `SOURCE_SCHEMA`).
         Use(
-            lambda schema: sources.Point.from_lat_lon_depth(
+            lambda schema: functools.partial(
+                sources.Point.from_lat_lon_depth,
                 schema["coordinates"],
                 length_m=schema["length"],
                 width_m=schema["width"],
@@ -378,7 +384,11 @@ PLANE_SCHEMA = Schema(
                 _has_non_negative_depth,
             ),
         },
-        Use(lambda schema: sources.Plane.from_corners(schema["corners"])),
+        Use(
+            lambda schema: functools.partial(
+                sources.Plane.from_corners, schema["corners"]
+            )
+        ),
     )
 )
 
@@ -401,13 +411,49 @@ FAULT_SCHEMA = Schema(
                 ),
             ),
         },
-        Use(lambda schema: sources.Fault.from_corners(schema["corners"])),
+        Use(
+            lambda schema: functools.partial(
+                sources.Fault.from_corners, schema["corners"]
+            )
+        ),
     )
 )
 
 
+def _crs_key(section: str) -> Optional:
+    """The optional `crs` key of a section with projected geometry."""
+    return Optional(
+        Literal(
+            "crs",
+            description=f"The projected CRS, in metres, the {section} are projected"
+            " into: an authority code such as EPSG:2193 (NZTM2000, the default), or"
+            " WKT. Positions in the section stay in latitude and longitude.",
+        ),
+        # Defaults are not validated, so this is the parsed CRS.
+        default=realisation_crs.DEFAULT_CRS,
+    )
+
+
+CRS_SCHEMA = And(str, Use(realisation_crs.parse_crs))
+"""A CRS as a section stores it, read with `workflow.crs.parse_crs`."""
+
 SOURCE_SCHEMA = Schema(
-    {"source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)}}
+    And(
+        {
+            _crs_key("sources"): CRS_SCHEMA,
+            "source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)},
+        },
+        # Each source validated to a builder; build it in the section's CRS.
+        Use(
+            lambda section: {
+                "crs": section["crs"],
+                "source_geometries": {
+                    name: build(crs=section["crs"])
+                    for name, build in section["source_geometries"].items()
+                },
+            }
+        ),
+    )
 )
 
 
@@ -958,17 +1004,32 @@ SRF_SCHEMA = Schema(
 )
 
 DOMAIN_SCHEMA = Schema(
-    {
-        Literal("domain", description="The corners of the simulation domain."): And(
-            LAT_LON_SCHEMA, Use(BoundingBox.from_wgs84_coordinates)
+    And(
+        {
+            _crs_key("domain corners"): CRS_SCHEMA,
+            # A function of the section's CRS, like the sources.
+            Literal("domain", description="The corners of the simulation domain."): And(
+                LAT_LON_SCHEMA,
+                Use(
+                    lambda corners: functools.partial(
+                        BoundingBox.from_wgs84_coordinates, corners
+                    )
+                ),
+            ),
+            Literal("depth", description="The depth of the model (in km)"): And(
+                NUMBER, _is_positive
+            ),
+            Literal(
+                "duration", description="The duration of the simulation (in seconds)"
+            ): And(NUMBER, _is_positive),
+        },
+        Use(
+            lambda section: (
+                {key: value for key, value in section.items() if key != "crs"}
+                | {"domain": section["domain"](crs=section["crs"])}
+            )
         ),
-        Literal("depth", description="The depth of the model (in km)"): And(
-            NUMBER, _is_positive
-        ),
-        Literal(
-            "duration", description="The duration of the simulation (in seconds)"
-        ): And(NUMBER, _is_positive),
-    }
+    )
 )
 
 RAKE_SCHEMA = Schema(

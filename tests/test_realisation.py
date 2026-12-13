@@ -15,8 +15,8 @@ import schema
 
 from IM import im_calculation
 from site_calculation.backarc import BackarcModel
-from source_modelling import magnitude_scaling, rupture_propagation
-from workflow import bounding_box, defaults, realisations, schemas
+from source_modelling import magnitude_scaling, rupture_propagation, sources
+from workflow import bounding_box, crs, defaults, realisations, schemas
 from workflow.realisations import SourceConfig, SW4Command
 
 
@@ -44,6 +44,7 @@ def test_bounding_box_example(tmp_path: Path) -> None:
                 ],
                 "depth": 40.0,
                 "duration": 60.0,
+                "crs": "EPSG:2193",
             }
         }
     domain_parameters_read = realisations.DomainParameters.read_from_realisation(
@@ -248,6 +249,7 @@ def test_srf_config_example(tmp_path: Path) -> None:
                 ],
                 "depth": 40.0,
                 "duration": 60.0,
+                "crs": "EPSG:2193",
             },
             "srf": {
                 "resolution": 0.1,
@@ -1201,11 +1203,13 @@ def test_sources(tmp_path: Path) -> None:
     realisation_generated_ffp = tmp_path / "realisation_generated.json"
     sources.write_to_realisation(realisation_generated_ffp)
 
+    # A sources section without a CRS is in EPSG:2193, and is written with it.
     with (
         open(realisation_ffp, "r") as f_old,
         open(realisation_generated_ffp, "r") as f_new,
     ):
-        assert json.load(f_old) == json.load(f_new)
+        old = json.load(f_old)
+        assert json.load(f_new) == {"sources": {"crs": "EPSG:2193"} | old["sources"]}
 
 
 SEGMENTED = [
@@ -1520,7 +1524,7 @@ def test_plane_source_to_dict() -> None:
                 },
             ],
         }
-    )
+    )(crs=crs.DEFAULT_CRS)
     config_dict = SourceConfig(source_geometries={"plane": plane}).to_dict()
     plane_dict = config_dict["source_geometries"]["plane"]
     assert set(plane_dict) == {"type", "corners"}
@@ -1771,3 +1775,110 @@ def test_logtrail_init_none() -> None:
     assert len(trail.log) == 1
     assert trail.log[0].utility == "utility"
     assert trail.log[0].args == ["--flag"]
+
+
+UTM_19S = crs.parse_crs("EPSG:32719")
+
+
+def test_domain_is_read_in_its_own_crs(tmp_path: Path) -> None:
+    """The domain is stored in latitude and longitude with its CRS, and read back
+    in that CRS."""
+    realisation_ffp = tmp_path / "realisation.json"
+    domain = bounding_box.BoundingBox.from_centroid_bearing_extents(
+        np.array([-33.45, -70.67]), 30.0, 100.0, 80.0, crs=UTM_19S
+    )
+    realisations.DomainParameters(
+        domain=domain, depth=40.0, duration=60.0
+    ).write_to_realisation(realisation_ffp)
+
+    assert json.loads(realisation_ffp.read_text())["domain"]["crs"] == "EPSG:32719"
+    read = realisations.DomainParameters.read_from_realisation(realisation_ffp)
+    assert read.crs == UTM_19S
+    np.testing.assert_allclose(read.domain.bounds, domain.bounds, atol=1e-6)
+
+
+def test_sources_are_read_in_their_own_crs(tmp_path: Path) -> None:
+    """The sources are stored in latitude and longitude with their CRS, and read
+    back in that CRS."""
+    realisation_ffp = tmp_path / "realisation.json"
+    point = sources.Point.from_lat_lon_depth(
+        np.array([-33.45, -70.67, 10_000.0]),
+        length_m=1000.0,
+        width_m=1000.0,
+        strike=10.0,
+        dip=45.0,
+        dip_dir=100.0,
+        crs=UTM_19S,
+    )
+    SourceConfig(source_geometries={"p": point}, crs=UTM_19S).write_to_realisation(
+        realisation_ffp
+    )
+
+    read = SourceConfig.read_from_realisation(realisation_ffp)
+    assert read.crs == UTM_19S
+    assert read.source_geometries["p"].crs == UTM_19S
+    np.testing.assert_allclose(
+        read.source_geometries["p"].bounds, point.bounds, atol=1e-6
+    )
+
+
+def test_sections_without_a_crs_are_in_nztm() -> None:
+    """Realisations written before the sections stored a CRS load in EPSG:2193."""
+    domain = realisations.DomainParameters.from_dict(
+        {
+            "domain": [
+                {"latitude": -43.5, "longitude": 172.0},
+                {"latitude": -44.0, "longitude": 172.5},
+                {"latitude": -43.5, "longitude": 173.0},
+                {"latitude": -43.0, "longitude": 172.5},
+            ],
+            "depth": 40.0,
+            "duration": 60.0,
+        }
+    )
+    assert domain.crs == crs.DEFAULT_CRS
+    point = sources.Point.from_lat_lon_depth(
+        np.array([-43.5, 172.5, 10_000.0]),
+        length_m=1000.0,
+        width_m=1000.0,
+        strike=10.0,
+        dip=45.0,
+        dip_dir=100.0,
+    )
+    section = SourceConfig(source_geometries={"p": point}).to_dict()
+    del section["crs"]
+    read = SourceConfig.from_dict(section)
+    assert read.crs == crs.DEFAULT_CRS
+    assert read.source_geometries["p"].crs == crs.DEFAULT_CRS
+
+
+def test_sources_in_another_crs_are_refused() -> None:
+    """A source configuration holds sources in its own CRS only."""
+    point = sources.Point.from_lat_lon_depth(
+        np.array([-33.45, -70.67, 10_000.0]),
+        length_m=1000.0,
+        width_m=1000.0,
+        strike=10.0,
+        dip=45.0,
+        dip_dir=100.0,
+        crs=UTM_19S,
+    )
+    with pytest.raises(ValueError, match="sources are in EPSG:32719"):
+        SourceConfig(source_geometries={"p": point})
+
+
+def test_a_crs_not_in_metres_is_refused() -> None:
+    with pytest.raises(schema.SchemaError):
+        realisations.DomainParameters.from_dict(
+            {
+                "crs": "EPSG:4326",
+                "domain": [
+                    {"latitude": -43.5, "longitude": 172.0},
+                    {"latitude": -44.0, "longitude": 172.5},
+                    {"latitude": -43.5, "longitude": 173.0},
+                    {"latitude": -43.0, "longitude": 172.5},
+                ],
+                "depth": 40.0,
+                "duration": 60.0,
+            }
+        )

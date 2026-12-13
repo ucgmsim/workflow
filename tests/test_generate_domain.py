@@ -86,7 +86,9 @@ def test_estimate_domain_contains_fault_geometry() -> None:
     fault_geom = shapely.LineString(fault_coords)
 
     mock_fault = SimpleNamespace(geometry=fault_geom, crs=DEFAULT_CRS)
-    source_config = SimpleNamespace(source_geometries={"fault_a": mock_fault})
+    source_config = SimpleNamespace(
+        source_geometries={"fault_a": mock_fault}, crs=DEFAULT_CRS
+    )
 
     rrups = {"fault_a": 5000.0}
 
