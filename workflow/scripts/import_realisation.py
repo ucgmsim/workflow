@@ -11,6 +11,7 @@ import typer
 from qcore import cli
 from source_modelling.sources import Fault, Plane
 from workflow import crs as realisation_crs
+from workflow import region as realisation_region
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     Magnitudes,
@@ -44,6 +45,9 @@ def convert_realisation(
     crs: Annotated[
         pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
     ] = realisation_crs.DEFAULT_CRS,
+    region: Annotated[
+        str, typer.Option(parser=realisation_region.check_region)
+    ] = realisation_region.DEFAULT_REGION,
 ) -> None:
     """Convert a realisation from the old CSV format to the new JSON format.
 
@@ -60,11 +64,20 @@ def convert_realisation(
         ``EPSG:32719``, a PROJ string or WKT). Defaults to EPSG:2193 (NZTM2000),
         for New Zealand. It must cover the source without distorting lengths
         by more than 1%; the error names a UTM zone that does.
+    region : str
+        The region of the realisation, a `region_geo` key: ``nz`` (New
+        Zealand, the default), ``global`` (a coarse coastline for anywhere
+        else) or a region registered with `region_geo.register_region`. Its
+        land mask bounds the domain and its back-arc polygon locates back-arc
+        stations.
     """
     old_realisation = pd.read_csv(old_realisation_path).iloc[0]
     name = old_realisation["name"].item()
     metadata = RealisationMetadata(
-        name=name, version="1", defaults_version=defaults_version
+        name=name,
+        version="1",
+        defaults_version=defaults_version,
+        region=region,
     )
     planes: list[Plane] = []
     dip = old_realisation["dip"].item()

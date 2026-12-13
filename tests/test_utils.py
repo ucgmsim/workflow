@@ -2,14 +2,11 @@ import hashlib
 import os
 from unittest.mock import Mock, patch
 
-import geopandas as gpd
-import numpy as np
 import pytest
-import shapely
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
-from workflow import crs, utils
+from workflow import utils
 
 
 def test_get_available_cores_slurm_cpus_on_node() -> None:
@@ -47,46 +44,6 @@ def test_raises_when_no_cpu_info() -> None:
         pytest.raises(RuntimeError, match="Cannot determine CPU count"),
     ):
         utils.get_available_cores()
-
-
-@pytest.mark.parametrize(
-    ("lat", "lon", "on_land"),
-    [
-        (-43.53, 172.63, True),  # Christchurch
-        (-41.29, 174.78, True),  # Wellington
-        (-46.90, 168.13, True),  # Oban, Stewart Island
-        (-42.00, 168.00, False),  # Tasman Sea
-        (-50.70, 166.10, False),  # Auckland Islands (subantarctic, clipped out)
-    ],
-)
-def test_get_nz_outline_polygon_real_coastline(
-    lat: float, lon: float, on_land: bool
-) -> None:
-    """The outline is EPSG:2193 (easting, northing) and covers NZ."""
-    point = shapely.Point(
-        crs.wgs_depth_to_projected(np.array([lat, lon]), utils.NZ_OUTLINE_CRS)
-    )
-    assert shapely.contains(utils.get_nz_outline_polygon(), point) == on_land
-
-
-def make_square(x: float, y: float, size: float) -> shapely.Polygon:
-    """Helper to create a square polygon with bottom-left corner at (x,y)."""
-    return shapely.Polygon(
-        [(x, y), (x + size, y), (x + size, y + size), (x, y + size), (x, y)]
-    )
-
-
-def test_get_nz_outline_polygon_keeps_easting_northing() -> None:
-    """region_geo returns EPSG:2193 (easting, northing); the outline keeps it."""
-    easting, northing = 1567688, 5180826
-    island = make_square(easting, northing, 1000)
-    other = make_square(easting + 5000, northing, 2000)
-    coast = gpd.GeoDataFrame(geometry=[island, other], crs="EPSG:2193")
-    with patch("region_geo.get_coastline", return_value=coast) as get_coastline:
-        result = utils.get_nz_outline_polygon()
-    get_coastline.assert_called_once_with(bbox=utils.NZ_MAINLAND_BBOX, crs="EPSG:2193")
-    expected = shapely.union(island, other)
-    assert shapely.area(shapely.symmetric_difference(result, expected)) < 1e-6
 
 
 def test_dict_zip_basic_two_dicts() -> None:
@@ -186,51 +143,6 @@ def test_stable_hash_collision(value_a: str, value_b: str, size: int) -> None:
     hash_a = utils.stable_hash(value_a, size=size // 8)
     hash_b = utils.stable_hash(value_b, size=size // 8)
     assert hash_a != hash_b
-
-
-def _bumped_rectangle(
-    x: float, y: float, width: float, height: float, bump: float
-) -> shapely.LinearRing:
-    """A rectangle whose top edge has a vertex pushed out by ``bump`` metres."""
-    return shapely.LinearRing(
-        [
-            (x, y),
-            (x + width, y),
-            (x + width, y + height),
-            (x + width / 2, y + height + bump),
-            (x, y + height),
-        ]
-    )
-
-
-@pytest.mark.parametrize("bumped_island", ["south", "north"])
-def test_get_nz_outline_polygon_simplify_tolerance_is_100m(bumped_island: str) -> None:
-    """Each island is simplified with a 100 m tolerance: a 100.5 m feature survives.
-
-    A tolerance of even 101 m would remove the bump and shrink the outline by
-    at least half a square kilometre.
-    """
-    x = 1567688
-    y = 5180826
-    south = _bumped_rectangle(
-        x, y, 20000, 10000, 100.5 if bumped_island == "south" else 0
-    )
-    north = _bumped_rectangle(
-        x + 50000, y, 10000, 10000, 100.5 if bumped_island == "north" else 0
-    )
-    coast = gpd.GeoDataFrame(
-        geometry=[shapely.Polygon(south), shapely.Polygon(north)], crs="EPSG:2193"
-    )
-    with patch("region_geo.get_coastline", return_value=coast):
-        result = utils.get_nz_outline_polygon()
-
-    expected = shapely.union(
-        shapely.Polygon(south.coords).simplify(100),
-        shapely.Polygon(north.coords).simplify(100),
-    )
-    # The bump alone covers 0.5 * width * 100.5 m^2 (>= 500,000 m^2).
-    assert shapely.area(shapely.symmetric_difference(result, expected)) < 10
-    assert shapely.area(result) == pytest.approx(shapely.area(expected), abs=10)
 
 
 def test_get_available_cores_slurm_cpus_on_node_takes_priority() -> None:

@@ -1,11 +1,13 @@
 import dataclasses
 import datetime
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 import scipy as sp
+import shapely
 import xarray as xr
 
 from site_calculation import amplification, backarc
@@ -81,7 +83,7 @@ def test_site_parameters_reach_im_calc(tmp_path: Path) -> None:
     bb_sim.combine_hf_and_lf(realisation, sites_ffp, lf_ffp, hf_ffp, bb_ffp)
 
     with xr.open_dataset(bb_ffp) as broadband:
-        site_parameters = im_calc.read_site_parameters(broadband)
+        site_parameters = im_calc.read_site_parameters(broadband, "nz")
         bb_backarc = broadband["backarc"].values
     for name in ("vs30", "z1pt0", "z2pt5"):
         np.testing.assert_allclose(
@@ -366,6 +368,67 @@ def test_the_backarc_factor_attenuates_the_hf_before_site_amplification() -> Non
     )
 
 
+# CHCH moves to New Plymouth, in the NZ back-arc; RICC stays in Christchurch.
+BACKARC_LATITUDE, BACKARC_LONGITUDE = [-39.06, -43.52], [174.07, 172.53]
+BACKARC_SOURCES = SourceConfig(
+    source_geometries={
+        "plane": sources.Plane.from_centroid_strike_dip(
+            np.array([-39.5, 175.5, 60_000.0]),
+            dip=45.0,
+            length=40.0,
+            width=20.0,
+            strike_grid=30.0,
+        )
+    }
+)
+BACKARC_PROPAGATION = RupturePropagationConfig(
+    rupture_causality_tree={"plane": None},
+    jump_points={},
+    hypocentre=np.array([0.5, 0.5]),
+)
+
+
+def backarc_broadband(
+    tmp_path: Path, config: BroadbandParameters, region: str
+) -> xr.Dataset:
+    """Run bb-sim for a station in the NZ back-arc and one outside it."""
+    run = tmp_path / f"{region}-{config.backarc_model}"
+    run.mkdir()
+    sites_ffp = run / "stations.parquet"
+    sites.write_sites(
+        site_table().assign(latitude=BACKARC_LATITUDE, longitude=BACKARC_LONGITUDE),
+        sites_ffp,
+    )
+    locations = {
+        "latitude": ("station", BACKARC_LATITUDE),
+        "longitude": ("station", BACKARC_LONGITUDE),
+    }
+    lf_ffp, hf_ffp = run / "lf.nc", run / "hf.nc"
+    waveforms(dt=0.02, nt=500, seed=1).drop_vars("vref").assign_coords(
+        locations
+    ).to_netcdf(lf_ffp, engine="h5netcdf")
+    waveforms(dt=0.01, nt=1000, seed=2).assign_coords(locations).to_netcdf(
+        hf_ffp, engine="h5netcdf"
+    )
+    realisation = run / "realisation.json"
+    for section in (
+        RealisationMetadata(
+            name="Test_REL01",
+            version="1",
+            defaults_version=DefaultsVersion.v24_2_2_1,
+            region=region,
+        ),
+        BACKARC_SOURCES,
+        BACKARC_PROPAGATION,
+        config,
+    ):
+        section.write_to_realisation(realisation)
+    bb_ffp = run / "realisation.bb"
+    bb_sim.combine_hf_and_lf(realisation, sites_ffp, lf_ffp, hf_ffp, bb_ffp)
+    with xr.open_dataset(bb_ffp) as dataset:
+        return dataset.load()
+
+
 @pytest.mark.parametrize(
     ("backarc_model", "distance"),
     [
@@ -380,36 +443,6 @@ def test_bb_sim_attenuates_backarc_stations(
     distance: str,
 ) -> None:
     """Only the station in the back-arc is attenuated, at the model's distance."""
-    # CHCH moves to New Plymouth, in the back-arc; RICC stays in Christchurch.
-    latitude, longitude = [-39.06, -43.52], [174.07, 172.53]
-    sites_ffp = tmp_path / "stations.parquet"
-    sites.write_sites(
-        site_table().assign(latitude=latitude, longitude=longitude), sites_ffp
-    )
-    plane = sources.Plane.from_centroid_strike_dip(
-        np.array([-39.5, 175.5, 60_000.0]),
-        dip=45.0,
-        length=40.0,
-        width=20.0,
-        strike_grid=30.0,
-    )
-    source_config = SourceConfig(source_geometries={"plane": plane})
-    rupture_propagation = RupturePropagationConfig(
-        rupture_causality_tree={"plane": None},
-        jump_points={},
-        hypocentre=np.array([0.5, 0.5]),
-    )
-    locations = {
-        "latitude": ("station", latitude),
-        "longitude": ("station", longitude),
-    }
-    lf_ffp, hf_ffp = tmp_path / "lf.nc", tmp_path / "hf.nc"
-    waveforms(dt=0.02, nt=500, seed=1).drop_vars("vref").assign_coords(
-        locations
-    ).to_netcdf(lf_ffp, engine="h5netcdf")
-    waveforms(dt=0.01, nt=1000, seed=2).assign_coords(locations).to_netcdf(
-        hf_ffp, engine="h5netcdf"
-    )
     factor_distances = []
 
     def recording_backarc(
@@ -421,31 +454,15 @@ def test_bb_sim_attenuates_backarc_stations(
 
     monkeypatch.setattr(bb_sim, "abrahamson_2016_backarc", recording_backarc)
 
-    def broadband(config: BroadbandParameters) -> xr.Dataset:
-        realisation = tmp_path / f"{config.backarc_model}.json"
-        for section in (
-            RealisationMetadata(
-                name="Test_REL01",
-                version="1",
-                defaults_version=DefaultsVersion.v24_2_2_1,
-            ),
-            source_config,
-            rupture_propagation,
-            config,
-        ):
-            section.write_to_realisation(realisation)
-        bb_ffp = tmp_path / f"{config.backarc_model}.bb"
-        bb_sim.combine_hf_and_lf(realisation, sites_ffp, lf_ffp, hf_ffp, bb_ffp)
-        with xr.open_dataset(bb_ffp) as dataset:
-            return dataset.load()
-
-    attenuated = broadband(dataclasses.replace(BB_CONFIG, backarc_model=backarc_model))
-    unattenuated = broadband(BB_CONFIG)
+    attenuated = backarc_broadband(
+        tmp_path, dataclasses.replace(BB_CONFIG, backarc_model=backarc_model), "nz"
+    )
+    unattenuated = backarc_broadband(tmp_path, BB_CONFIG, "nz")
 
     expected = getattr(
         distances.calculate_distances(
-            source_config,
-            distances.locate_hypocentre(source_config, rupture_propagation),
+            BACKARC_SOURCES,
+            distances.locate_hypocentre(BACKARC_SOURCES, BACKARC_PROPAGATION),
             attenuated,
         ),
         distance,
@@ -465,3 +482,37 @@ def test_bb_sim_attenuates_backarc_stations(
         np.abs(attenuated["waveform"].sel(station="CHCH")).max()
         < np.abs(unattenuated["waveform"].sel(station="CHCH")).max()
     )
+
+
+def test_a_region_without_a_backarc_attenuates_no_station(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    register_region: Callable[[str, shapely.Geometry], str],
+) -> None:
+    """A region with no back-arc polygon puts no station in the back-arc.
+
+    The same stations as above, where CHCH is in New Zealand's back-arc, in a
+    region registered at run time without one. A back-arc model is not an
+    error: it attenuates nothing.
+    """
+    region = register_region("nobackarc", shapely.box(160.0, -50.0, 180.0, -30.0))
+
+    def unexpected(*_: object) -> np.ndarray:
+        raise AssertionError("no station is in the back-arc")
+
+    monkeypatch.setattr(bb_sim, "abrahamson_2016_backarc", unexpected)
+    with_model = backarc_broadband(
+        tmp_path,
+        dataclasses.replace(BB_CONFIG, backarc_model=backarc.BackarcModel.A16_SLAB),
+        region,
+    )
+    without_model = backarc_broadband(tmp_path, BB_CONFIG, region)
+
+    np.testing.assert_array_equal(with_model["backarc"].values, [False, False])
+    assert with_model.attrs["backarc_model"] == "a16_slab"
+    np.testing.assert_array_equal(
+        with_model["waveform"].values, without_model["waveform"].values
+    )
+    # im-calc gives the empirical models the same flags.
+    site_parameters = im_calc.read_site_parameters(with_model, region)
+    np.testing.assert_array_equal(site_parameters.backarc.values, [False, False])

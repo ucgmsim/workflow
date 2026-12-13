@@ -4,7 +4,7 @@ Description
 -----------
 Find a suitable simulation domain, estimating a rupture radius that captures significant ground motion, and the time the simulation should run for to capture this ground motion.
 
-The domain is found in the sources' CRS (`SourceConfig.crs`), and written in it. It reaches over land only, and the land mask is New Zealand's (`workflow.utils.get_nz_outline_polygon`, in EPSG:2193), so sources in another CRS are refused here.
+The domain is found in the sources' CRS (`SourceConfig.crs`), and written in it. Beyond the fault buffer it reaches over land only, and the land is that of the realisation's region (`metadata.region`, see `workflow.region.land_mask`).
 
 Inputs
 ------
@@ -45,6 +45,7 @@ from qcore import cli
 from source_modelling import magnitude_scaling, moment, sources
 from workflow import bounding_box, log_utils, realisations, sw4, utils
 from workflow import crs as realisation_crs
+from workflow import region as realisation_region
 from workflow.bounding_box import BoundingBox
 from workflow.realisations import (
     DomainParameters,
@@ -480,7 +481,7 @@ def source_max_depth(faults: Iterable[sources.IsSource]) -> float:
 def estimate_domain(
     source_config: SourceConfig,
     rrups: dict[str, float],
-    nz_outline: shapely.Geometry,
+    land: shapely.Geometry,
     fault_buffer: float,
 ) -> BoundingBox:
     """Estimate a domain for a rupture.
@@ -491,8 +492,9 @@ def estimate_domain(
         The sources in the rupture.
     rrups : dict[str, float]
         The rrups for each source.
-    nz_outline : Geometry
-        The NZ outline polygon, (easting, northing) in the sources' CRS.
+    land : Geometry
+        The land mask, (easting, northing) in the sources' CRS. The domain
+        reaches past the fault buffer only over land.
     fault_buffer : float
         Buffer width (km) around sources in rupture. Domain edge is
         guaranteed not be within this distance from any source.
@@ -527,7 +529,7 @@ def estimate_domain(
     model_domain = bounding_box.minimum_area_bounding_box_for_polygons_masked(
         must_include=fault_buffer_polygons,
         may_include=rrup_bounding_polygons,
-        mask=nz_outline,  # ty: ignore[invalid-argument-type]
+        mask=land,  # ty: ignore[invalid-argument-type]
         crs=crs,
     )
     return model_domain
@@ -562,6 +564,7 @@ def generate_domain(
     magnitudes: Magnitudes,
     rakes: Rakes,
     velocity_model_parameters: VelocityModelParameters,
+    region: str,
 ) -> DomainParameters:
     """
     Computes simulation domain spatial extent and temporal duration.
@@ -578,6 +581,9 @@ def generate_domain(
     velocity_model_parameters : VelocityModelParameters
         Parameters defining the velocity model, including Vs30, S-wave
         velocity, and the duration scaling multiplier.
+    region : str
+        The realisation's region (`metadata.region`), whose land the domain
+        reaches over.
 
     Returns
     -------
@@ -588,27 +594,27 @@ def generate_domain(
     Raises
     ------
     ValueError
-        If the sources are not in the CRS of the New Zealand land mask
-        (EPSG:2193), or the domain reaches where that CRS distorts lengths
-        (see `workflow.crs.check_coverage`).
+        If the domain reaches where the sources' CRS distorts lengths (see
+        `workflow.crs.check_coverage`).
+    KeyError
+        If `region_geo` does not know the region.
     """
     crs = source_config.crs
-    if crs != utils.NZ_OUTLINE_CRS:
-        raise ValueError(
-            f"The sources are in {realisation_crs.describe(crs)}, and domain"
-            " generation reaches over land with the New Zealand land mask, which is"
-            f" in {realisation_crs.describe(utils.NZ_OUTLINE_CRS)}. A land mask for"
-            " other regions is not available yet."
-        )
-
     rupture_context = rupture_context_from(magnitudes, rakes, velocity_model_parameters)
 
     rrups = find_r_surfaces(
         source_config, magnitudes, velocity_model_parameters.rrup_interpolants
     )
-    nz_outline = utils.get_nz_outline_polygon()
+    # The domain reaches no further than rrup from a source.
+    reach = shapely.buffer(
+        shapely.union_all(
+            [source.geometry for source in source_config.source_geometries.values()]
+        ),
+        max(rrups.values()),
+    )
+    land = realisation_region.land_mask(region, crs, near=reach)
     model_domain = estimate_domain(
-        source_config, rrups, nz_outline, velocity_model_parameters.fault_buffer
+        source_config, rrups, land, velocity_model_parameters.fault_buffer
     )
     sim_duration = estimate_simulation_duration(
         rupture_context, model_domain, source_config.source_geometries.values()
@@ -668,7 +674,7 @@ def generate_domain_from_realisation(
     magnitudes = Magnitudes.read_from_realisation(realisation_ffp)
     rakes = Rakes.read_from_realisation(realisation_ffp)
     domain_parameters = generate_domain(
-        source_config, magnitudes, rakes, velocity_model_parameters
+        source_config, magnitudes, rakes, velocity_model_parameters, metadata.region
     )
 
     if solver == Solver.SW4:

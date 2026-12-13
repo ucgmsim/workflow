@@ -369,6 +369,8 @@ def generate_realisation(
         version="1",
         tag="nshm",
         defaults_version=defaults_version,
+        # The NSHM 2022 is New Zealand's, whatever the default region.
+        region="nz",
     )
 
     realisation_ffp.parent.mkdir(parents=True, exist_ok=True)

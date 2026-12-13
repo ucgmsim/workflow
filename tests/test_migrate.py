@@ -628,6 +628,33 @@ def test_check_fails_with_a_grid_projection(tmp_path: Path) -> None:
     assert read(path) == data
 
 
+def test_realisation_without_a_region_needs_no_migration(tmp_path: Path) -> None:
+    """A realisation written before the region existed is in nz as it stands."""
+    data = {
+        "metadata": {"name": "event", "version": "1", "defaults_version": str(NEW)},
+        **copy.deepcopy(migrate._default_sections(NEW)),
+    }
+    path = write(tmp_path / "realisation.json", data)
+    assert run_cli(path, "--check").exit_code == 0
+    assert realisations.RealisationMetadata.read_from_realisation(path).region == "nz"
+
+
+def test_realisation_keeps_its_region(tmp_path: Path) -> None:
+    data = {
+        "metadata": {
+            "name": "event",
+            "version": "1",
+            "defaults_version": str(NEW),
+            "region": "global",
+        },
+        **copy.deepcopy(migrate._default_sections(NEW)),
+    }
+    path = write(tmp_path / "realisation.json", data)
+    assert run_cli(path, "--check").exit_code == 0
+    assert run_cli(path, "--yes").exit_code == 0
+    assert read(path)["metadata"]["region"] == "global"
+
+
 def test_a_malformed_sw4_command_is_reported(tmp_path: Path) -> None:
     """A command that is not a dictionary is the schema check's error to report,
     not a crash in removing the grid projection."""

@@ -92,12 +92,12 @@ def test_estimate_domain_contains_fault_geometry() -> None:
 
     rrups = {"fault_a": 5000.0}
 
-    nz_outline = shapely.box(0, 0, 500000, 500000)
+    land = shapely.box(0, 0, 500000, 500000)
 
     result_domain = generate_domain.estimate_domain(
         source_config=source_config,  # ty: ignore[invalid-argument-type]
         rrups=rrups,
-        nz_outline=nz_outline,
+        land=land,
         fault_buffer=14.0,
     )
 
@@ -173,10 +173,7 @@ def test_generate_domain() -> None:
         rrup_interpolants=np.array([[5.0, 8.0], [50.0, 50.0]]),
     )
     domain_parameters = generate_domain.generate_domain(
-        source_config,
-        magnitudes,
-        rakes,
-        velocity_model_parameters,
+        source_config, magnitudes, rakes, velocity_model_parameters, "nz"
     )
     assert shapely.contains(domain_parameters.domain.polygon, source.geometry)
 

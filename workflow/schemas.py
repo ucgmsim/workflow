@@ -26,6 +26,7 @@ from IM import im_calculation
 from site_calculation.backarc import BackarcModel
 from source_modelling import rupture_propagation, sources
 from workflow import crs as realisation_crs
+from workflow import region as realisation_region
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 
@@ -1195,6 +1196,17 @@ REALISATION_METADATA_SCHEMA = Schema(
         Literal("name", description="The name of the realisation"): str,
         Literal("version", description="The version of the realisation format"): Or(
             "1"
+        ),
+        Optional(
+            Literal(
+                "region",
+                description="The region of the realisation, a region_geo key such as nz (New Zealand, the default). Its land mask bounds the domain and its back-arc polygon locates back-arc stations.",
+            ),
+            default=realisation_region.DEFAULT_REGION,
+        ): And(
+            str,
+            lambda region: region and region == region.lower(),
+            error="region must be a lowercase region_geo key, such as nz",
         ),
         Optional(
             Literal(

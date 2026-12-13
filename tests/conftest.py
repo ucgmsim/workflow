@@ -3,10 +3,14 @@
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
+import geopandas as gpd
 import pytest
+import shapely
 
+import region_geo
 from workflow import defaults
 from workflow.realisations import NZCVMSettings
 
@@ -57,3 +61,28 @@ def nzcvm_settings(nzcvm_data_root: Path) -> NZCVMSettings:
         defaults.load_defaults(defaults.DefaultsVersion.v26_7_1Hz)["nzcvm"]
     ).replace(f'"{NZCVM_DATA_PREFIX}', f'"{nzcvm_data_root}/')
     return NZCVMSettings.from_dict(json.loads(settings))
+
+
+@pytest.fixture
+def register_region(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str, shapely.Geometry], str]:
+    """Register regions with region_geo at run time, for one test.
+
+    `register_region(key, land)` registers a region whose coastline is `land`,
+    in longitude and latitude, with no back-arc polygon, and returns its key.
+    The registrations are undone after the test.
+    """
+    monkeypatch.setattr(region_geo.regions, "REGIONS", dict(region_geo.regions.REGIONS))
+
+    def register(key: str, land: shapely.Geometry) -> str:
+        coastline = tmp_path / f"{key}_coastline.gpkg"
+        gpd.GeoDataFrame(
+            {"name": [key], "group": [key]}, geometry=[land], crs="EPSG:4326"
+        ).to_file(coastline)
+        region_geo.register_region(
+            region_geo.Region(key=key, name=key, coastline_file=coastline)
+        )
+        return key
+
+    return register

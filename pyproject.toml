@@ -21,7 +21,7 @@ dependencies = [
   "source_modelling>=2026.12.1",
   "nzcvm>=2026.12.4",
   "rupture-generator>=2026.12.1",
-  "region-geo>=2026.12.1",
+  "region-geo>=2026.12.2",
   # HACK: Required to stop ucgmsim-imdb throwing errors
   "duckdb<2",
   "ucgmsim-imdb>=2026.10.1",

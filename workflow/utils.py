@@ -6,41 +6,6 @@ from collections.abc import Mapping
 from typing import Any, overload
 
 import psutil
-import pyproj
-import shapely
-from shapely import Geometry
-
-import region_geo
-
-# (min lon, min lat, max lon, max lat) around the North, South and Stewart
-# Islands and their nearshore islands. Excludes the subantarctic islands
-# (Snares, Auckland, Campbell, Antipodes, Bounty), which region_geo does not
-# treat as outlying.
-NZ_MAINLAND_BBOX = (166.0, -47.5, 179.0, -34.0)
-
-NZ_OUTLINE_CRS = pyproj.CRS.from_epsg(2193)
-"""The CRS of `get_nz_outline_polygon`, EPSG:2193 (NZTM2000)."""
-
-
-def get_nz_outline_polygon() -> Geometry:
-    """Get the outline polygon of New Zealand.
-
-    The land comes from region_geo (LINZ 1:50k coastline) clipped to
-    ``NZ_MAINLAND_BBOX``, with each island simplified with a 100 m
-    tolerance.
-
-    Returns
-    -------
-    Geometry
-        The land area of New Zealand in `NZ_OUTLINE_CRS` (EPSG:2193), with
-        coordinates ordered (easting, northing), the order of
-        `workflow.crs` and `workflow.bounding_box.BoundingBox`.
-    """
-    islands = region_geo.get_coastline(
-        bbox=NZ_MAINLAND_BBOX, crs=NZ_OUTLINE_CRS.to_string()
-    ).geometry.to_numpy()
-    # Simplifying before the union is several times faster than after it.
-    return shapely.union_all(shapely.simplify(islands, 100))
 
 
 def get_available_cores() -> int:

@@ -425,6 +425,7 @@ def test_metadata(tmp_path: Path) -> None:
                 "defaults_version": "24.2.2.1",
                 "tag": None,
                 "event_time": None,
+                "region": "nz",
             },
         }
 
@@ -1882,3 +1883,11 @@ def test_a_crs_not_in_metres_is_refused() -> None:
                 "duration": 60.0,
             }
         )
+
+
+def test_metadata_without_a_region_is_nz() -> None:
+    """Realisations written before `region` existed are in New Zealand."""
+    metadata = realisations.RealisationMetadata.from_dict(
+        {"name": "old", "version": "1", "defaults_version": "24.2.2.1"}
+    )
+    assert metadata.region == "nz"

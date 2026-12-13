@@ -14,7 +14,7 @@ Inputs
 
 Outputs
 -------
-A realisation file containing source configurations, rupture propagation configurations, and metadata. The realisation is in the CRS given by `--crs`, EPSG:2193 (NZTM2000) by default; an event outside New Zealand needs a CRS that covers it, such as its UTM zone.
+A realisation file containing source configurations, rupture propagation configurations, and metadata. The realisation is in the CRS given by `--crs`, EPSG:2193 (NZTM2000) by default; an event outside New Zealand needs a CRS that covers it, such as its UTM zone. Its region is `--region`, `nz` by default; an event outside New Zealand needs another, such as `global`.
 
 Environment
 -----------
@@ -46,6 +46,7 @@ from source_modelling import focal_mechanism, magnitude_scaling, moment, sources
 from source_modelling.community_fault_model import NodalPlane
 from workflow import crs as realisation_crs
 from workflow import defaults, realisations
+from workflow import region as realisation_region
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     EmpiricalParameters,
@@ -145,6 +146,9 @@ def gcmt_to_realisation(
     crs: Annotated[
         pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
     ] = realisation_crs.DEFAULT_CRS,
+    region: Annotated[
+        str, typer.Option(parser=realisation_region.check_region)
+    ] = realisation_region.DEFAULT_REGION,
 ) -> None:
     """Generate a realisation from a GCMT solution.
 
@@ -189,6 +193,12 @@ def gcmt_to_realisation(
         ``EPSG:32719``, a PROJ string or WKT). Defaults to EPSG:2193 (NZTM2000),
         for New Zealand. It must cover the source without distorting lengths
         by more than 1%; the error names a UTM zone that does.
+    region : str
+        The region of the realisation, a `region_geo` key: ``nz`` (New
+        Zealand, the default), ``global`` (a coarse coastline for anywhere
+        else) or a region registered with `region_geo.register_region`. Its
+        land mask bounds the domain and its back-arc polygon locates back-arc
+        stations.
     """
     if (shypo is not None or dhypo is not None) and (
         lat_hypo is not None or lon_hypo is not None
@@ -352,7 +362,11 @@ def gcmt_to_realisation(
         hypocentre=hypocentre,
     )
     metadata = RealisationMetadata(
-        name=gcmt_event_id, version="1", defaults_version=defaults_version, tag="gcmt"
+        name=gcmt_event_id,
+        version="1",
+        defaults_version=defaults_version,
+        tag="gcmt",
+        region=region,
     )
 
     realisation_ffp.parent.mkdir(parents=True, exist_ok=True)

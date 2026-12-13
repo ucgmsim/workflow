@@ -12,6 +12,10 @@ projected geometry, the sources (`SourceConfig`) and the domain
 (`DomainParameters`), each name the projected CRS they are projected into in
 their own `crs` key, EPSG:2193 (NZTM2000) when it is absent (see
 `workflow.crs`). The stages that combine them check that they agree.
+
+A realisation also has one region, `RealisationMetadata.region` (``nz`` for New
+Zealand, the default; see `workflow.region`), whose land the domain reaches
+over and whose back-arc polygon locates back-arc stations.
 """
 
 import dataclasses
@@ -43,6 +47,7 @@ from source_modelling.rupture_propagation import JumpPair
 from source_modelling.sources import IsSource
 from workflow import crs as realisation_crs
 from workflow import defaults, schemas, utils
+from workflow import region as realisation_region
 from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 
@@ -1421,6 +1426,11 @@ class RealisationMetadata(RealisationConfiguration):
     event_time: datetime.datetime | None = None
     """The (timezone-aware) origin time of the event. When set, the LF, HF and
     BB waveform time axes are timestamps rather than seconds from the origin."""
+    region: str = realisation_region.DEFAULT_REGION
+    """The region of the realisation, a `region_geo` key such as ``nz`` (see
+    `workflow.region`). Its land mask bounds the domain and its back-arc
+    polygon locates back-arc stations. ``nz`` (New Zealand) by default, which
+    a realisation without one is in."""
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -1696,8 +1706,10 @@ class BroadbandParameters(RealisationConfiguration):
     site_amp_version: schemas.SiteAmpModel
     """The site amplification model."""
     backarc_model: BackarcModel | None = None
-    """The back-arc attenuation applied to the HF at stations in the back-arc, before
-    site amplification. None applies none. Set by a subduction source's defaults."""
+    """The back-arc attenuation applied to the HF at stations in the back-arc (the
+    polygon of the realisation's region), before site amplification. None applies
+    none, as does a region without a back-arc polygon. Set by a subduction
+    source's defaults."""
 
     def to_dict(self) -> dict[str, Any]:
         """

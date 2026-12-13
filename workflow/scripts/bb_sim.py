@@ -18,7 +18,8 @@ Inputs
 Outputs
 -------
 An output broadband file in the HDF5 format, carrying each station's `vs30`, `z1pt0`,
-`z2pt5` and `backarc` (in the NZ NSHM 2022 back-arc polygon) alongside its waveform.
+`z2pt5` and `backarc` (in the back-arc polygon of the realisation's region, the 2022 NZ NSHM
+polygon for `nz`; False everywhere in a region without one) alongside its waveform.
 
 Environment
 -----------
@@ -357,13 +358,24 @@ def combine_hf_and_lf(
     )
     site_parameters["backarc"] = (
         "station",
-        region_geo.in_backarc(lf["longitude"], lf["latitude"]),
+        region_geo.in_backarc(lf["longitude"], lf["latitude"], region=metadata.region),
     )
     vs30 = site_parameters["vs30"]
     # The Vs30 the HF waveforms are amplified from, as recorded by hf-sim.
     vs30_sim = hf["vref"]
 
     backarc_distance = None
+    if (
+        broadband_config.backarc_model
+        and region_geo.get_backarc(metadata.region) is None
+    ):
+        # No station is in the back-arc, so the model changes nothing.
+        log_utils.get_logger(__name__).warning(
+            "The region has no back-arc polygon; the back-arc model attenuates"
+            " no station",
+            region=metadata.region,
+            backarc_model=str(broadband_config.backarc_model),
+        )
     if broadband_config.backarc_model:
         source_config = SourceConfig.read_from_realisation(realisation_ffp)
         hypocentre = locate_hypocentre(
