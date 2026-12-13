@@ -8,7 +8,7 @@ Construct a realisation from a rupture in the [NSHM 2022](https://nshm.gns.cri.n
 Inputs
 ------
 
-1. A copy of the [NSHM 2022 database](https://github.com/ucgmsim/NSHM2022DB/releases) (`nshmdb.zip`, unzipped), in the schema that `nshmdb.read` reads. Databases built by nshmdb 2026.10.2 or earlier have the old schema and do not load.
+1. A copy of the [NSHM 2022 database](https://github.com/ucgmsim/NSHM2022DB/releases/tag/v2026.12.1) (`nshmdb.zip` from release v2026.12.1 or later, unzipped), in the schema that `nshmdb.read` reads. Databases built by nshmdb 2026.10.2 or earlier have the old schema and do not load.
 2. A rupture id to simulate. You can find a rupture id from the [rupture explorer](https://nshm.gns.cri.nz/RuptureMap). Alternatively, you can use the visualisation tools to find one.
 3. The version of the [scientific defaults](https://github.com/ucgmsim/workflow/blob/pegasus/workflow/default_parameters/README.md#L1) to use. If you don't know what version to use, choose the latest version. Versions are specified as `YY.M.D.R`, where `R` is the resolution of the simulation (1 = 100m). For example `24.2.2.1`. The special `develop` version is for testing workflow iterations and not to be used for accurate scientific simulation.
 
