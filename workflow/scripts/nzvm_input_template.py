@@ -13,6 +13,13 @@ realisation's `nzcvm` section, and the grid is chosen with ``--format``:
 - ``--format emod3d`` writes an :class:`~nzcvm.config.grids.emod3d.EMOD3DGrid`,
   a uniform grid written out as EMOD3D binary files.
 
+Both grids are placed in the domain's CRS, at the domain's origin. The SW4 grid takes the domain's
+`true_bearing`, which NZCVM turns back into the domain's grid bearing with the
+same grid convergence, so the sfile is gridded exactly along the domain, and
+`create-sw4-input` checks that it is. The EMOD3D grid takes the domain's
+`great_circle_bearing`, the rotation EMOD3D's own spherical projection is
+given (`modelrot`).
+
 Inputs
 ------
 1. A realisation with domain parameters, resolution, and an `nzcvm` section.
@@ -97,7 +104,14 @@ def _sw4_grid(
 
     The model is deliberately larger than the domain. `create-sw4-input` pads the
     SW4 grid by one supergrid sponge width on every face, so the model has to be
-    padded by at least as much or SW4 queries outside the sfile."""
+    padded by at least as much or SW4 queries outside the sfile.
+
+    Raises
+    ------
+    ValueError
+        If SW4 cannot grid in the domain's CRS (see
+        `workflow.sw4.grid_projection` and `workflow.sw4.check_grid_projection`).
+    """
     domain = domain_parameters.domain
     domain_refinements = refinements.refinements_for_depth(
         domain_parameters.depth + SW4_DEPTH_OFFSET_KM
@@ -117,6 +131,11 @@ def _sw4_grid(
 
     padding_km = model_padding / 1000.0
     domain = domain.pad(pad_x=(padding_km, padding_km), pad_y=(padding_km, padding_km))
+    # `create-sw4-input` makes the same check, but only once the velocity model
+    # has been built, which is the expensive stage.
+    sw4.check_grid_projection(
+        domain.crs, sw4.grid_projection(domain.crs), domain.corners
+    )
 
     origin_lat, origin_lon = domain.origin
     return SW4GridConfig(
@@ -126,7 +145,7 @@ def _sw4_grid(
             origin_lon=origin_lon,
             origin_lat=origin_lat,
             crs=domain.crs,
-            azimuth=domain.great_circle_bearing,
+            azimuth=domain.true_bearing,
         ),
         surface=nzcvm_settings.surface,
         chunks=nzcvm_settings.chunks,
@@ -172,6 +191,9 @@ def _emod3d_grid(
             origin_lon=origin_lon,
             origin_lat=origin_lat,
             crs=domain.crs,
+            # EMOD3D's grid is rotated by `great_circle_bearing` in its own
+            # spherical projection (`create-e3d-par`'s `modelrot`), so its
+            # velocity model is too.
             azimuth=domain.great_circle_bearing,
         ),
         decay=EMOD3D_DECAYS[topo_type],

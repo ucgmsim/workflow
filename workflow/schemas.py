@@ -1577,7 +1577,7 @@ SW4_COMMAND_SCHEMA = Schema(
     {
         "name": str,
         # No schema default: SW4Command's default_factory gives each command its own dict.
-        Optional("parameters"): {str: Or(str, int, float, bool, None)},
+        Optional("parameters"): {Optional(str): Or(str, int, float, bool, None)},
     }
 )
 

@@ -279,7 +279,9 @@ def test_utm_box_against_the_ellipsoid(bearing: float) -> None:
     """A box in UTM has the requested shape on the ellipsoid, not only on the map.
 
     Side lengths are checked against `pyproj.Geod` geodesics (which differ from
-    grid lengths by UTM's scale factor, within 0.1% here).
+    grid lengths by UTM's scale factor, within 0.1% here), and the box's
+    true bearing against the geodesic azimuth from its centre to the middle of
+    its top side.
     """
     centroid = (-33.45, -70.67)
     box = BoundingBox.from_centroid_bearing_extents(
@@ -294,6 +296,19 @@ def test_utm_box_against_the_ellipsoid(bearing: float) -> None:
     assert sorted(sides / 1000.0) == pytest.approx(
         sorted([box.extent_x, box.extent_y] * 2), rel=1e-3
     )
+
+    top_middle = box.bounds[2:].mean(axis=0)
+    top_lon, top_lat = pyproj.Transformer.from_crs(
+        UTM_19S, 4326, always_xy=True
+    ).transform(*top_middle)
+    azimuth, _, _ = geod.inv(centroid[1], centroid[0], top_lon, top_lat)
+    assert (box.true_bearing - azimuth + 180.0) % 360.0 - 180.0 == pytest.approx(
+        0.0, abs=0.01
+    )
+    # 1.67 degrees west of the zone's meridian at 33.45 S, grid and true north
+    # are about 1.67 sin(33.45) = 0.92 degrees apart.
+    convergence = (box.true_bearing - box.bearing + 180.0) % 360.0 - 180.0
+    assert abs(convergence) == pytest.approx(1.67 * np.sin(np.radians(33.45)), abs=0.01)
 
 
 def test_utm_box_round_trips_its_corners() -> None:

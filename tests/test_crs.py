@@ -180,3 +180,45 @@ def test_parse_crs_refuses_what_is_not_projected_in_metres(value: str) -> None:
     """Geographic CRSs, nonsense and US-foot state planes are refused."""
     with pytest.raises(ValueError):
         crs.parse_crs(value)
+
+
+@pytest.mark.parametrize(("projected_crs", "centre"), DRIFT_CASES)
+def test_bearings_match_source_modelling(
+    projected_crs: pyproj.CRS, centre: tuple[float, float]
+) -> None:
+    """Convergence and grid-to-true bearing are bit-identical to source_modelling."""
+    rng = np.random.default_rng(5)
+    points = random_lat_lon_depth(centre, (100,), seed=5)
+    for lat_lon, grid_bearing in zip(
+        points, rng.uniform(0.0, 360.0, len(points)).tolist()
+    ):
+        assert crs.grid_convergence(lat_lon, projected_crs) == (
+            source_crs.grid_convergence(lat_lon, projected_crs)
+        )
+        assert crs.grid_to_true_bearing(lat_lon, grid_bearing, projected_crs) == (
+            source_crs.grid_to_true_bearing(lat_lon, grid_bearing, projected_crs)
+        )
+
+
+def test_bearings_default_to_nztm() -> None:
+    lat_lon = np.array([-41.0, 175.0])
+    assert crs.grid_to_true_bearing(lat_lon, 30.0) == (
+        source_crs.grid_to_true_bearing(lat_lon, 30.0)
+    )
+
+
+def test_grid_convergence_refuses_a_point_outside_the_crs() -> None:
+    """Both copies refuse a point where the CRS has no convergence."""
+    utm_19s = pyproj.CRS.from_epsg(32719)
+    for convergence in (crs.grid_convergence, source_crs.grid_convergence):
+        with pytest.raises(ValueError, match="has no grid convergence"):
+            convergence(np.array([0.0, 21.0]), utm_19s)
+
+
+def test_check_same_names_the_sections_that_differ() -> None:
+    utm = crs.parse_crs("EPSG:32759")
+    assert crs.check_same(sources=crs.DEFAULT_CRS, domain=crs.DEFAULT_CRS) == (
+        crs.DEFAULT_CRS
+    )
+    with pytest.raises(ValueError, match=r"sources section is in EPSG:2193.*domain"):
+        crs.check_same(sources=crs.DEFAULT_CRS, domain=utm)

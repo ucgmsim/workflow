@@ -22,8 +22,9 @@ Recording is separate from reporting. Checks are generators over a parsed
 `Sfile` and never print; `log_report` is the only thing that writes output, and
 `Report.counts` tallies the four severities.
 
-Boundaries are reported in the CRS the sfile was made in (EPSG:2193, NZTM2000,
-by default). The sfile does not record its CRS. The sfile origin and azimuth define a local grid, and the
+Boundaries are reported in the CRS the sfile was made in (`--crs`, EPSG:2193,
+NZTM2000, by default: the domain's CRS). The sfile does not
+record its CRS. The sfile origin and azimuth define a local grid, and the
 projection's false-origin offsets cancel over the forward/inverse round trip,
 so these corners agree with the writer's.
 
@@ -1443,6 +1444,9 @@ def validate_sfile(
     sfile: Annotated[Path, typer.Argument(exists=True, readable=True, dir_okay=False)],
     chunk_rows: Annotated[int, typer.Option(min=1)] = 20,
     verbose: bool = True,
+    crs: Annotated[
+        pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
+    ] = realisation_crs.DEFAULT_CRS,
 ) -> None:
     """Check an SW4 sfile for issues, exiting non-zero if any are errors.
 
@@ -1455,6 +1459,9 @@ def validate_sfile(
         which do not fit in memory.
     verbose : bool
         Report measurements as well as problems.
+    crs : pyproj.CRS
+        The projected CRS the sfile was made in (the domain's
+        CRS), in which the boundaries are reported.
 
     Raises
     ------
@@ -1463,5 +1470,5 @@ def validate_sfile(
     """
     # Raised outside the logged call: a model that fails validation is an
     # expected outcome, not an exception worth a logged traceback.
-    if validate_path(sfile, chunk_rows, verbose):
+    if validate_path(sfile, chunk_rows, verbose, crs):
         raise typer.Exit(code=1)

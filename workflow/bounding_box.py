@@ -297,7 +297,8 @@ class BoundingBox:
         from the origin to the point half the y-extent away along `bearing`.
         This is the rotation EMOD3D's spherical projection
         (`qcore.coordinates.SphericalProjection`) takes, so EMOD3D's grid
-        agrees with the box.
+        agrees with the box. A projected grid (SW4, NZCVM) takes
+        `true_bearing` instead.
         """
         origin_projected = np.mean(self.bounds, axis=0)
         bearing = np.radians(self.bearing)
@@ -308,6 +309,20 @@ class BoundingBox:
         )
         origin = self.origin
         return geo.ll_bearing(origin[1], origin[0], heading[1], heading[0])
+
+    @property
+    def true_bearing(self) -> float:
+        """float: The WGS84 azimuth of the box's y-direction at its origin.
+
+        `bearing` plus the grid convergence of `crs` at the origin
+        (`workflow.crs.grid_to_true_bearing`). NZCVM turns an azimuth
+        back into a grid bearing with the same convergence, so a grid placed
+        at `origin` with this azimuth has exactly the box's orientation in
+        `crs`.
+        """
+        return realisation_crs.grid_to_true_bearing(
+            self.origin, float(self.bearing), self.crs
+        )
 
     @property
     def area(self) -> np.float64:

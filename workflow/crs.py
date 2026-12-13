@@ -12,12 +12,17 @@ it.
 Conventions: projected coordinates are (easting, northing[, depth]) and WGS84
 coordinates are (lat, lon[, depth]). Depth is in metres and passes through
 every conversion unchanged. Every transformer is made with ``always_xy=True``.
+A grid bearing is measured clockwise from grid north (the northing axis), a
+true bearing clockwise from true north. The grid convergence at a point is the
+true bearing of grid north there, so true bearing = grid bearing +
+convergence.
 
 This is the one CRS module the workflow uses. It duplicates part of
-`source_modelling.crs` (`DEFAULT_CRS`, `transformers`, `validate_crs`, and the
-conversions between latitude and longitude and the grid) on purpose, for now,
-so that the workflow does not import `source_modelling.crs` all over the
-place. Where these helpers should live in future is undecided.
+`source_modelling.crs` (`DEFAULT_CRS`, `transformers`, `validate_crs`, the
+conversions between latitude and longitude and the grid, and between grid and
+true bearings) on purpose, for now, so that the workflow does not import
+`source_modelling.crs` all over the place. Where these helpers should live in
+future is undecided.
 `tests/test_crs.py` compares each copy with its `source_modelling.crs`
 counterpart, so the two cannot drift apart silently. Checks that
 source_modelling defines for its own sources, such as
@@ -195,6 +200,85 @@ def projected_to_wgs_depth(
     return wgs
 
 
+@functools.cache
+def _proj_for_srs(srs: str) -> pyproj.Proj:
+    """Build the `pyproj.Proj` for a CRS string.
+
+    Parameters
+    ----------
+    srs : str
+        The string form of the projected CRS (`pyproj.CRS.srs`).
+
+    Returns
+    -------
+    pyproj.Proj
+        The projection for the CRS.
+    """
+    return pyproj.Proj(pyproj.CRS.from_user_input(srs))
+
+
+def grid_convergence(lat_lon: npt.ArrayLike, crs: pyproj.CRS = DEFAULT_CRS) -> float:
+    """Return the grid (meridian) convergence of a CRS at a point.
+
+    Parameters
+    ----------
+    lat_lon : npt.ArrayLike
+        The point, in (lat, lon[, depth]) order.
+    crs : pyproj.CRS, default EPSG:2193
+        The projected CRS.
+
+    Returns
+    -------
+    float
+        The true bearing of grid north at `lat_lon` (degrees): the angle to
+        add to a grid bearing to obtain the true bearing.
+
+    Raises
+    ------
+    ValueError
+        If the CRS has no convergence at the point, because the point is
+        outside the area the CRS can project.
+    """
+    lat_lon = np.asarray(lat_lon, dtype=np.float64)
+    # Cached on ``crs.srs`` for the same reason as `transformers`.
+    factors = _proj_for_srs(crs.srs).get_factors(float(lat_lon[1]), float(lat_lon[0]))
+    convergence = float(factors.meridian_convergence)
+    if not np.isfinite(convergence):
+        raise ValueError(
+            f"{crs.name!r} has no grid convergence at latitude {lat_lon[0]},"
+            f" longitude {lat_lon[1]}: the point is outside the area the CRS"
+            " can project. Use a CRS that covers the point."
+        )
+    return convergence
+
+
+def grid_to_true_bearing(
+    lat_lon: npt.ArrayLike, grid_bearing: float, crs: pyproj.CRS = DEFAULT_CRS
+) -> float:
+    """Convert a grid bearing at a point to a true (geodetic) bearing.
+
+    Parameters
+    ----------
+    lat_lon : npt.ArrayLike
+        The point, in (lat, lon[, depth]) order.
+    grid_bearing : float
+        Bearing clockwise from grid north (degrees).
+    crs : pyproj.CRS, default EPSG:2193
+        The projected CRS.
+
+    Returns
+    -------
+    float
+        Bearing clockwise from true north (degrees), in [0, 360).
+
+    Raises
+    ------
+    ValueError
+        If the CRS has no convergence at the point (see `grid_convergence`).
+    """
+    return float((grid_bearing + grid_convergence(lat_lon, crs)) % 360)
+
+
 def parse_crs(crs: pyproj.CRS | str | int) -> pyproj.CRS:
     """Read a realisation CRS, refusing one that is not projected in metres.
 
@@ -267,6 +351,34 @@ def describe(crs: pyproj.CRS) -> str:
     authority = crs.to_authority()
     code = ":".join(authority) if authority else crs.to_string()
     return f"{code} ({crs.name})"
+
+
+def check_same(**crss: pyproj.CRS) -> pyproj.CRS:
+    """Check that the realisation sections a stage combines are in one CRS.
+
+    Parameters
+    ----------
+    **crss : pyproj.CRS
+        Each section's CRS, by section name (``sources=``, ``domain=``).
+
+    Returns
+    -------
+    pyproj.CRS
+        The CRS they share.
+
+    Raises
+    ------
+    ValueError
+        If two of them differ.
+    """
+    (first_name, first), *rest = crss.items()
+    for name, other in rest:
+        if other != first:
+            raise ValueError(
+                f"The {first_name} section is in {describe(first)}, but the {name}"
+                f" section is in {describe(other)}. They must be in one CRS."
+            )
+    return first
 
 
 def distance_m(

@@ -7,6 +7,13 @@ the source, the stations, and the commands in the realisation's `sw4` section.
 The requested domain becomes the grid's interior, padded laterally by one
 supergrid width on each side.
 
+The grid's map projection comes from the domain's CRS
+(`workflow.sw4.grid_projection`), the CRS the domain and the NZCVM velocity
+model are in, and the sources must be in it too. The sfile does not record
+its CRS, so its grid is checked against the domain in the domain's CRS: its
+azimuth must be the domain's grid bearing, and its footprint must hold the
+SW4 grid.
+
 Inputs
 ------
 1. A realisation file containing domain parameters,
@@ -23,19 +30,24 @@ import copy
 import itertools
 import string
 from pathlib import Path
+from typing import Any
 
 import h5py
+import numpy as np
 import typer
 from nzcvm.formats import sfile
 
 from qcore import cli
+from workflow import crs as realisation_crs
 from workflow import log_utils, sw4
+from workflow.bounding_box import BoundingBox
 from workflow.realisations import (
     DomainParameters,
     NZCVMSettings,
     RealisationMetadata,
     Refinement,
     Refinements,
+    SourceConfig,
     SW4Command,
     SW4Parameters,
     VelocityModelParameters,
@@ -65,10 +77,115 @@ ${rechdf5}
 """)
 
 
-def _azimuth_from_velocity_model(velocity_model: h5py.File) -> float:
-    """Extract the azimuth value from a velocity model HDF5 file."""
-    _, _, azimuth = velocity_model.attrs[sfile.ORIGIN_AZIM_ATTR]
-    return float(azimuth)
+SFILE_AZIMUTH_TOLERANCE_DEG = 1e-4
+"""How far, in degrees, the sfile's grid azimuth may be from the domain's grid
+bearing. A grid made in another CRS is rotated by the difference of the two
+CRSs' grid convergences, degrees apart for two transverse Mercator zones."""
+
+SFILE_FOOTPRINT_TOLERANCE_M = 1.0
+"""How far, in metres, the SW4 grid may reach past the sfile's footprint."""
+
+
+def _origin_azimuth_from_velocity_model(
+    velocity_model: h5py.File,
+) -> tuple[tuple[float, float], float]:
+    """Extract the grid origin (lat, lon) and azimuth from a velocity model HDF5 file."""
+    lon, lat, azimuth = velocity_model.attrs[sfile.ORIGIN_AZIM_ATTR]
+    return (float(lat), float(lon)), float(azimuth)
+
+
+def _check_velocity_model_frame(
+    domain: BoundingBox,
+    sfile_origin: tuple[float, float],
+    sfile_azimuth: float,
+    sfile_footprint: tuple[float, float],
+) -> None:
+    """Check that the sfile's grid holds the SW4 grid, in the domain's CRS.
+
+    `create-nzvm-input` grids the velocity model in the domain's CRS, at
+    the domain's grid bearing, around the padded domain. An sfile made in
+    another CRS, or for another domain, fails here rather than being read
+    rotated or shifted by SW4.
+
+    Parameters
+    ----------
+    domain : BoundingBox
+        The SW4 grid's footprint: the domain padded by the supergrid.
+    sfile_origin : tuple[float, float]
+        The (lat, lon) of the sfile grid's origin (its bottom-left corner).
+    sfile_azimuth : float
+        The sfile grid's azimuth: the grid bearing, in the CRS it was made
+        in, of its first (north) axis.
+    sfile_footprint : tuple[float, float]
+        The sfile grid's extent along its first (north) and second (east)
+        axes, in metres.
+
+    Raises
+    ------
+    ValueError
+        If the sfile's azimuth is not the domain's grid bearing, or the SW4
+        grid reaches outside the sfile.
+    """
+    bearing = float(domain.bearing)
+    difference = (sfile_azimuth - bearing + 180.0) % 360.0 - 180.0
+    if abs(difference) > SFILE_AZIMUTH_TOLERANCE_DEG:
+        raise ValueError(
+            f"The velocity model's grid azimuth ({sfile_azimuth:.6f} degrees) is"
+            f" not the domain's grid bearing ({bearing:.6f} degrees) in the"
+            f" domain's CRS ({domain.crs.name}), so it was made in another CRS"
+            " or for another domain. Regenerate it with `create-nzvm-input` from"
+            " this realisation."
+        )
+    origin = realisation_crs.wgs_depth_to_projected(np.array(sfile_origin), domain.crs)
+    along = (domain.bounds - origin) @ sw4.grid_axes(sfile_azimuth).T
+    extent = np.array(sfile_footprint)
+    tolerance = SFILE_FOOTPRINT_TOLERANCE_M
+    if not np.all((along >= -tolerance) & (along <= extent + tolerance)):
+        overreach = float(np.max(np.maximum(-along, along - extent)))
+        raise ValueError(
+            "The SW4 grid (including its supergrid padding) reaches"
+            f" {overreach:.1f} m outside the velocity model, placed in the"
+            f" domain's CRS ({domain.crs.name}). Regenerate the velocity model"
+            " with `create-nzvm-input` from this realisation."
+        )
+
+
+def _grid_projection(sw4_params: SW4Parameters, domain: BoundingBox) -> dict[str, Any]:
+    """The SW4 grid projection of the domain's CRS, checked against the domain.
+
+    Parameters
+    ----------
+    sw4_params : SW4Parameters
+        The realisation's SW4 parameters, whose `grid` command must not set a
+        projection of its own.
+    domain : BoundingBox
+        The SW4 grid's footprint, in the domain's CRS. Its first corner
+        is the grid origin.
+
+    Returns
+    -------
+    dict[str, Any]
+        The `grid` command's projection parameters.
+
+    Raises
+    ------
+    ValueError
+        If the realisation's `grid` command sets projection parameters, or
+        SW4 cannot use the CRS (see `workflow.sw4.grid_projection` and
+        `workflow.sw4.check_grid_projection`).
+    """
+    grid = find_command(sw4_params.commands, "grid")
+    if grid is not None and (
+        fixed := sorted(sw4.GRID_PROJECTION_KEYS & grid.parameters.keys())
+    ):
+        raise ValueError(
+            f"The SW4 grid command sets {fixed}, but the grid's projection comes"
+            " from the domain's CRS. Remove them (`migrate` does this for"
+            " realisations made with older defaults)."
+        )
+    projection = sw4.grid_projection(domain.crs)
+    sw4.check_grid_projection(domain.crs, projection, domain.corners)
+    return projection
 
 
 def _topography_height_from_velocity_model(
@@ -98,6 +215,7 @@ def _lateral_footprint_from_velocity_model(
 # NOTE: despite being private, this function has a complete numpy docstring to help explain the outputs.
 def _build_sw4_commands(
     sw4_params: SW4Parameters,
+    projection: dict[str, Any],
     x: float,
     y: float,
     z: float,
@@ -116,6 +234,9 @@ def _build_sw4_commands(
     ----------
     sw4_params : SW4Parameters
         The SW4 parameters read from the realisation (or defaults).
+    projection : dict[str, Any]
+        The grid's map projection parameters, from the domain's CRS
+        (`workflow.sw4.grid_projection`).
     x, y, z : float
         Simulation domain extents (metres).
     dx : float
@@ -150,7 +271,9 @@ def _build_sw4_commands(
         raise ValueError("SW4 configuration is missing a required 'grid' command")
     topography = find_command(commands, "topography")
 
-    grid_command = grid.merged(x=x, y=y, z=z, h=dx, az=azimuth, lon=lon, lat=lat)
+    grid_command = grid.merged(
+        **projection, x=x, y=y, z=z, h=dx, az=azimuth, lon=lon, lat=lat
+    )
     other_commands = []
     for command in commands:
         if command is grid:
@@ -335,6 +458,12 @@ def generate_sw4_input(
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     domain_parameters = DomainParameters.read_from_realisation(realisation_ffp)
+    # SW4 grids the domain, and places the rupture drawn from the sources, in
+    # the domain's CRS.
+    realisation_crs.check_same(
+        domain=domain_parameters.crs,
+        sources=SourceConfig.read_from_realisation(realisation_ffp).crs,
+    )
     theoretical_refinements = Refinements.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
@@ -353,7 +482,7 @@ def generate_sw4_input(
 
     with h5py.File(velocity_model, "r") as f:
         # The grid azimuth must match the velocity model's azimuth inside SW4.
-        azimuth = _azimuth_from_velocity_model(f)
+        sfile_origin, azimuth = _origin_azimuth_from_velocity_model(f)
         topography_height, sfile_zmax = _topography_height_from_velocity_model(f)
         sfile_x, sfile_y = _lateral_footprint_from_velocity_model(f)
 
@@ -422,6 +551,12 @@ def generate_sw4_input(
             "`create-nzvm-input`, which pads the model to cover the padded SW4 "
             "grid."
         )
+    # A CRS SW4 cannot grid in is reported as that, before the sfile's frame in
+    # that CRS is judged.
+    projection = _grid_projection(sw4_params, padded_domain)
+    _check_velocity_model_frame(
+        padded_domain, sfile_origin, azimuth, (sfile_x, sfile_y)
+    )
 
     logger.info(
         "SW4 supergrid geometry",
@@ -458,6 +593,7 @@ def generate_sw4_input(
     depth = max(depth, refinements[-1].bottom / 1000.0)
     grid_command, other_commands = _build_sw4_commands(
         sw4_params,
+        projection,
         # NOTE: In SW4 x = north, but in the workflow y = north.
         x=y,
         y=x,
