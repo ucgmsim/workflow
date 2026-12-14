@@ -60,6 +60,7 @@ from workflow.realisations import (
     RupturePropagationConfig,
     SourceConfig,
 )
+from workflow.sites import OBSERVATION_STATION_PATTERN
 from workflow.waveforms import Component
 
 app = typer.Typer()
@@ -798,7 +799,7 @@ def calculate_intensity_measures(
 
     if not simulated_stations:
         broadband = broadband.isel(
-            station=broadband.station.str.match(r"^(\w{4})$").values
+            station=broadband.station.str.match(OBSERVATION_STATION_PATTERN).values
         )
 
     supergrid = _supergrid_coordinates(broadband)
