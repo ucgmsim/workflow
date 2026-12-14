@@ -18,7 +18,7 @@ dependencies = [
   "qcore-utils[cli]>=2026.10.1",
   "hf-simulation>=2026.12.1",
   "site-calculation>=2026.12.1",
-  "source_modelling>=2026.12.1",
+  "source_modelling>=2026.12.2",
   "nzcvm>=2026.12.4",
   "rupture-generator>=2026.12.1",
   "region-geo>=2026.12.2",
@@ -45,6 +45,7 @@ dependencies = [
   "schema",        # For loading realisations
   "structlog",     # Logging.
   "psutil",        # To get the CPU affinity for jobs
+  "requests",      # For gcmt-to-realisation --catalogue usgs
   "h5py>=3.15.1",
   "parse>=1.21.0",
   "rich>=14.3.2",

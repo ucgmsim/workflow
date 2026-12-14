@@ -1,0 +1,116 @@
+{
+  "type": "Feature",
+  "id": "ci38457511",
+  "geometry": {
+    "type": "Point",
+    "coordinates": [
+      -117.5993333,
+      35.7695,
+      8
+    ]
+  },
+  "properties": {
+    "ids": ",ci38457511,us70004bn0,at00pu7alg,pt19187000,iscgem616203758,",
+    "mag": 7.1,
+    "time": 1562383193040,
+    "title": "M 7.1 - Ridgecrest Earthquake Sequence",
+    "products": {
+      "moment-tensor": [
+        {
+          "id": "urn:usgs-product:ci:moment-tensor:ci38457511_mt1:1562383498680",
+          "type": "moment-tensor",
+          "code": "ci38457511_mt1",
+          "source": "ci",
+          "preferredWeight": 157,
+          "status": "UPDATE",
+          "properties": {
+            "beachball-source": "CI",
+            "derived-depth": "8",
+            "derived-eventtime": "2019-07-06T03:19:52.630Z",
+            "derived-latitude": "35.7664986",
+            "derived-longitude": "-117.6047974",
+            "eventsource": "ci",
+            "eventsourcecode": "38457511",
+            "percent-double-couple": "0.97",
+            "review-status": "automatic",
+            "scalar-moment": "2.711E+19",
+            "tensor-mpp": "2.621E+19",
+            "tensor-mrp": "8.293E+16",
+            "tensor-mrr": "-6.762E+17",
+            "tensor-mrt": "5.584E+18",
+            "tensor-mtp": "5.883E+18",
+            "tensor-mtt": "-2.553E+19"
+          }
+        },
+        {
+          "id": "urn:usgs-product:us:moment-tensor:us_70004bn0_mww:1569508223040",
+          "type": "moment-tensor",
+          "code": "us_70004bn0_mww",
+          "source": "us",
+          "preferredWeight": 68,
+          "status": "UPDATE",
+          "properties": {
+            "beachball-source": "us",
+            "derived-depth": "11.5",
+            "derived-eventtime": "2019-07-06T03:19:53.000Z",
+            "derived-latitude": "35.7695",
+            "derived-longitude": "-117.5993",
+            "derived-magnitude": "7.1",
+            "derived-magnitude-type": "Mww",
+            "eventsource": "us",
+            "eventsourcecode": "70004bn0",
+            "nodal-plane-1-dip": "81.33",
+            "nodal-plane-1-rake": "-6.17",
+            "nodal-plane-1-strike": "229.85",
+            "nodal-plane-2-dip": "83.91",
+            "nodal-plane-2-rake": "-171.28",
+            "nodal-plane-2-strike": "320.79",
+            "percent-double-couple": "0.941",
+            "review-status": "reviewed",
+            "scalar-moment": "5.01E+19",
+            "tensor-mpp": "4.8484E+19",
+            "tensor-mrp": "-2.396E+18",
+            "tensor-mrr": "-1.81E+17",
+            "tensor-mrt": "9.178E+18",
+            "tensor-mtp": "9.105E+18",
+            "tensor-mtt": "-4.8303E+19"
+          }
+        },
+        {
+          "id": "urn:usgs-product:us:moment-tensor:us_70004bn0_mwb:1569508223040",
+          "type": "moment-tensor",
+          "code": "us_70004bn0_mwb",
+          "source": "us",
+          "preferredWeight": 9,
+          "status": "UPDATE",
+          "properties": {
+            "beachball-source": "us",
+            "derived-depth": "17",
+            "derived-eventtime": "1970-01-01T00:00:00.000Z",
+            "derived-latitude": "0.0000",
+            "derived-longitude": "0.0000",
+            "derived-magnitude": "6.9",
+            "derived-magnitude-type": "Mwb",
+            "eventsource": "us",
+            "eventsourcecode": "70004bn0",
+            "nodal-plane-1-dip": "87.92",
+            "nodal-plane-1-rake": "-7.27",
+            "nodal-plane-1-strike": "232.49",
+            "nodal-plane-2-dip": "82.73",
+            "nodal-plane-2-rake": "-177.9",
+            "nodal-plane-2-strike": "322.75",
+            "percent-double-couple": "0.916",
+            "review-status": "reviewed",
+            "scalar-moment": "2.71E+19",
+            "tensor-mpp": "2.6634E+19",
+            "tensor-mrp": "1.446E+18",
+            "tensor-mrr": "-1.382E+18",
+            "tensor-mrt": "3.128E+18",
+            "tensor-mtp": "7.083E+18",
+            "tensor-mtt": "-2.5251E+19"
+          }
+        }
+      ]
+    }
+  }
+}
