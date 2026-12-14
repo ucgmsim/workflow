@@ -35,7 +35,7 @@ import json
 import warnings
 from enum import StrEnum, auto
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TextIO
 
 import numpy as np
 import pandas as pd
@@ -111,10 +111,6 @@ class Catalogue(StrEnum):
     """The USGS ComCat event API (global): the event's preferred moment tensor."""
 
 
-TAGS = {Catalogue.GEONET: "gcmt", Catalogue.USGS: "usgs"}
-"""The realisation metadata tag of each catalogue."""
-
-
 @dataclasses.dataclass(frozen=True)
 class CMTSolution:
     """A CMT solution, the same for every catalogue."""
@@ -152,16 +148,27 @@ def _get(url: str, failure: str, params: dict[str, str] | None = None) -> str:
     return response.text
 
 
-def read_geonet_solution(event_id: str, solution_origin: Path | None) -> CMTSolution:
-    """Read a CMT solution from the GeoNet catalogue, or a CSV in its format.
+def _geonet_solutions(solution_origin: Path | None) -> Path | TextIO:
+    """`solution_origin`, or the GeoNet CMT solutions file fetched from `MOMENT_TENSOR_SOLUTION_URL` if it is None."""
+    if solution_origin:
+        return solution_origin
+    return io.StringIO(
+        _get(
+            MOMENT_TENSOR_SOLUTION_URL,
+            "The GeoNet CMT solutions could not be fetched",
+        )
+    )
+
+
+def read_geonet_solution(event_id: str, solutions: Path | TextIO) -> CMTSolution:
+    """Read a CMT solution from a CSV in the format of the GeoNet CMT solutions file.
 
     Parameters
     ----------
     event_id : str
         The GeoNet public ID of the event.
-    solution_origin : Path | None
-        A CSV in the format of the GeoNet CMT solutions file, or None for the
-        GeoNet file itself (`MOMENT_TENSOR_SOLUTION_URL`).
+    solutions : Path | TextIO
+        The CSV, as a path or an open text handle.
 
     Returns
     -------
@@ -171,24 +178,14 @@ def read_geonet_solution(event_id: str, solution_origin: Path | None) -> CMTSolu
     Raises
     ------
     ValueError
-        If the GeoNet file cannot be fetched, or the event is not in the
-        solutions.
+        If the event is not in the solutions.
     """
-    solutions = pd.read_csv(
-        solution_origin
-        or io.StringIO(
-            _get(
-                MOMENT_TENSOR_SOLUTION_URL,
-                "The GeoNet CMT solutions could not be fetched",
-            )
-        ),
-        dtype={"PublicID": str},
-    )
-    solutions = solutions[solutions["PublicID"] != NAN_PUBLIC_ID].set_index("PublicID")
+    table = pd.read_csv(solutions, dtype={"PublicID": str})
+    table = table[table["PublicID"] != NAN_PUBLIC_ID].set_index("PublicID")
 
-    if event_id not in solutions.index:
+    if event_id not in table.index:
         raise ValueError(f"GCMT event ID {event_id} not found in the GCMT solutions.")
-    row = solutions.loc[event_id].to_dict()
+    row = table.loc[event_id].to_dict()
     return CMTSolution(
         latitude=float(row["Latitude"]),
         longitude=float(row["Longitude"]),
@@ -452,7 +449,9 @@ def gcmt_to_realisation(
     try:
         match catalogue:
             case Catalogue.GEONET:
-                solution = read_geonet_solution(event_id, solution_origin)
+                solution = read_geonet_solution(
+                    event_id, _geonet_solutions(solution_origin)
+                )
             case Catalogue.USGS:
                 solution = fetch_usgs_solution(event_id)
     except ValueError as error:
@@ -569,7 +568,7 @@ def gcmt_to_realisation(
         name=event_id,
         version="1",
         defaults_version=defaults_version,
-        tag=TAGS[catalogue],
+        tag=catalogue,
         region=region,
     )
 

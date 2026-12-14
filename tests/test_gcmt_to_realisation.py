@@ -102,7 +102,7 @@ def test_gcmt_to_realisation_most_likely_nodal_plane(
     assert plane.strike == pytest.approx(20.0, abs=0.5)
     assert plane.dip == pytest.approx(35.0, abs=0.5)
     assert Rakes.read_from_realisation(realisation_ffp).rakes["2103645"] == 79.0
-    assert RealisationMetadata.read_from_realisation(realisation_ffp).tag == "gcmt"
+    assert RealisationMetadata.read_from_realisation(realisation_ffp).tag == "geonet"
 
 
 def test_gcmt_to_realisation_tectonic_type_override(
@@ -439,21 +439,23 @@ def test_gcmt_to_realisation_unknown_usgs_event(
     assert not realisation_ffp.exists()
 
 
-def test_read_geonet_solution_fetches_with_timeout(tmp_path: Path) -> None:
+def test_geonet_solutions_fetches_with_timeout() -> None:
     """The GeoNet file is fetched with the same timeout as the USGS service."""
     with patch.object(
         gcmt_to_realisation.requests,
         "get",
         return_value=http_response(200, SOLUTIONS.to_csv(index=False)),
     ) as get:
-        solution = gcmt_to_realisation.read_geonet_solution("2016p858000", None)
+        solution = gcmt_to_realisation.read_geonet_solution(
+            "2016p858000", gcmt_to_realisation._geonet_solutions(None)
+        )
 
     assert get.call_args.args == (gcmt_to_realisation.MOMENT_TENSOR_SOLUTION_URL,)
     assert get.call_args.kwargs["timeout"] == gcmt_to_realisation.CATALOGUE_TIMEOUT_S
     assert solution.centroid_depth == 16.0
 
 
-def test_read_geonet_solution_http_error() -> None:
+def test_geonet_solutions_http_error() -> None:
     with (
         patch.object(
             gcmt_to_realisation.requests,
@@ -462,7 +464,7 @@ def test_read_geonet_solution_http_error() -> None:
         ),
         pytest.raises(ValueError, match="GeoNet.*HTTP 503: Service Unavailable"),
     ):
-        gcmt_to_realisation.read_geonet_solution("2016p858000", None)
+        gcmt_to_realisation._geonet_solutions(None)
 
 
 def test_gcmt_to_realisation_rejects_solution_origin_for_usgs(
