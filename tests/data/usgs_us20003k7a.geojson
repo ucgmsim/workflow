@@ -1,0 +1,123 @@
+{
+  "type": "Feature",
+  "id": "us20003k7a",
+  "geometry": {
+    "type": "Point",
+    "coordinates": [
+      -71.6744,
+      -31.5729,
+      22.44
+    ]
+  },
+  "properties": {
+    "ids": ",us20003k7a,at00nuskyv,pt15259054,gcmt20150916225433,iscgem611531714,atlas20150916225432,",
+    "mag": 8.3,
+    "time": 1442444072860,
+    "title": "M 8.3 - 2015 Illapel Earthquake, Chile",
+    "products": {
+      "moment-tensor": [
+        {
+          "id": "urn:usgs-product:us:moment-tensor:us_20003k7a_mww:1449880977040",
+          "type": "moment-tensor",
+          "code": "us_20003k7a_mww",
+          "source": "us",
+          "preferredWeight": 218,
+          "status": "UPDATE",
+          "properties": {
+            "beachball-source": "us",
+            "derived-depth": "25.5",
+            "derived-eventtime": "2015-09-16T22:55:23.000Z",
+            "derived-latitude": "-31.3800",
+            "derived-longitude": "-71.7700",
+            "derived-magnitude": "8.3",
+            "derived-magnitude-type": "Mww",
+            "eventsource": "us",
+            "eventsourcecode": "20003k7a",
+            "nodal-plane-1-dip": "71",
+            "nodal-plane-1-rake": "92",
+            "nodal-plane-1-strike": "180",
+            "nodal-plane-2-dip": "19",
+            "nodal-plane-2-rake": "83",
+            "nodal-plane-2-strike": "353",
+            "percent-double-couple": "0.9782",
+            "review-status": "reviewed",
+            "scalar-moment": "3.19E+21",
+            "tensor-mpp": "-1.949E+21",
+            "tensor-mrp": "-2.536E+21",
+            "tensor-mrr": "1.915E+21",
+            "tensor-mrt": "-3.6E+19",
+            "tensor-mtp": "1.19E+20",
+            "tensor-mtt": "3.5E+19"
+          }
+        },
+        {
+          "id": "urn:usgs-product:us:moment-tensor:us20003k7a:1442446398000",
+          "type": "moment-tensor",
+          "code": "us20003k7a",
+          "source": "us",
+          "preferredWeight": 218,
+          "status": "UPDATE",
+          "properties": {
+            "beachball-source": "us",
+            "derived-depth": "25.5",
+            "derived-eventtime": "2015-09-16T22:55:23.000Z",
+            "derived-latitude": "-31.3800",
+            "derived-longitude": "-71.7700",
+            "derived-magnitude": "8.3",
+            "derived-magnitude-type": "Mww",
+            "eventsource": "us",
+            "eventsourcecode": "20003k7a",
+            "nodal-plane-1-dip": "19",
+            "nodal-plane-1-rake": "83",
+            "nodal-plane-1-strike": "353",
+            "nodal-plane-2-dip": "71",
+            "nodal-plane-2-rake": "92",
+            "nodal-plane-2-strike": "180",
+            "review-status": "automatic",
+            "scalar-moment": "3191000000000000000000",
+            "tensor-mpp": "-1949000000000000000000",
+            "tensor-mrp": "-2536000000000000000000",
+            "tensor-mrr": "1915000000000000000000",
+            "tensor-mrt": "-36000000000000000000",
+            "tensor-mtp": "119000000000000000000",
+            "tensor-mtt": "35000000000000000000"
+          }
+        },
+        {
+          "id": "urn:usgs-product:us:moment-tensor:us_20003k7a_mwc_gcmt:1449880977040",
+          "type": "moment-tensor",
+          "code": "us_20003k7a_mwc_gcmt",
+          "source": "us",
+          "preferredWeight": 160,
+          "status": "UPDATE",
+          "properties": {
+            "beachball-source": "gcmt",
+            "derived-depth": "17.8",
+            "derived-eventtime": "2015-09-16T22:55:21.000Z",
+            "derived-latitude": "-31.2200",
+            "derived-longitude": "-72.2700",
+            "derived-magnitude": "8.2",
+            "derived-magnitude-type": "Mwc",
+            "eventsource": "us",
+            "eventsourcecode": "20003k7a",
+            "nodal-plane-1-dip": "69",
+            "nodal-plane-1-rake": "84",
+            "nodal-plane-1-strike": "169",
+            "nodal-plane-2-dip": "22",
+            "nodal-plane-2-rake": "106",
+            "nodal-plane-2-strike": "5",
+            "percent-double-couple": "0.9373",
+            "review-status": "reviewed",
+            "scalar-moment": "2.86E+21",
+            "tensor-mpp": "-1.9E+21",
+            "tensor-mrp": "-2.04E+21",
+            "tensor-mrr": "1.95E+21",
+            "tensor-mrt": "5.31E+20",
+            "tensor-mtp": "7.9E+19",
+            "tensor-mtt": "-4.9E+19"
+          }
+        }
+      ]
+    }
+  }
+}
