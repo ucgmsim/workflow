@@ -50,7 +50,6 @@ from source_modelling import (
     focal_mechanism,
     magnitude_scaling,
     moment,
-    regions,
     sources,
 )
 from source_modelling.community_fault_model import NodalPlane
@@ -202,66 +201,6 @@ def read_geonet_solution(event_id: str, solution_origin: Path | None) -> CMTSolu
     )
 
 
-_USGS_TENSOR_COMPONENTS = ("rr", "tt", "pp", "rt", "rp", "tp")
-"""The moment tensor components of a USGS product (``tensor-mrr`` and so on),
-in (up, south, east) coordinates."""
-
-
-def _plane_from_normal_and_slip(normal: np.ndarray, slip: np.ndarray) -> NodalPlane:
-    """The nodal plane with a unit normal and slip vector, in (north, east, down).
-
-    Uses the convention of Aki & Richards (2002, box 4.4): the normal points
-    up, from the footwall into the hanging wall.
-    """
-    if normal[2] > 0:
-        normal, slip = -normal, -slip
-    dip = np.arccos(np.clip(-normal[2], -1.0, 1.0))
-    strike = np.arctan2(-normal[0], normal[1])
-    rake = np.arctan2(
-        -slip[2] / np.sin(dip), slip[0] * np.cos(strike) + slip[1] * np.sin(strike)
-    )
-    return NodalPlane(
-        float(np.degrees(strike) % 360), float(np.degrees(dip)), float(np.degrees(rake))
-    )
-
-
-def nodal_planes_from_tensor(
-    tensor: dict[str, float],
-) -> tuple[NodalPlane, NodalPlane]:
-    """The nodal planes of the best double couple of a moment tensor.
-
-    The planes bisect the tension (T) and pressure (P) axes, the eigenvectors
-    of the largest and smallest eigenvalues (Jost & Herrmann, 1989).
-
-    Parameters
-    ----------
-    tensor : dict[str, float]
-        The components ``rr``, ``tt``, ``pp``, ``rt``, ``rp`` and ``tp`` in
-        (up, south, east) coordinates, as USGS and GCMT give them.
-
-    Returns
-    -------
-    tuple[NodalPlane, NodalPlane]
-        The two nodal planes.
-    """
-    # (up, south, east) to (north, east, down).
-    m = np.array(
-        [
-            [tensor["tt"], -tensor["tp"], tensor["rt"]],
-            [-tensor["tp"], tensor["pp"], -tensor["rp"]],
-            [tensor["rt"], -tensor["rp"], tensor["rr"]],
-        ]
-    )
-    _, eigenvectors = np.linalg.eigh(m)
-    pressure, tension = eigenvectors[:, 0], eigenvectors[:, 2]
-    normal = (tension + pressure) / np.sqrt(2)
-    slip = (tension - pressure) / np.sqrt(2)
-    return (
-        _plane_from_normal_and_slip(normal, slip),
-        _plane_from_normal_and_slip(slip, normal),
-    )
-
-
 def _usgs_nodal_plane(properties: dict[str, str], index: int) -> NodalPlane:
     """Read nodal plane 1 or 2 from the properties of a USGS moment tensor."""
     prefix = f"nodal-plane-{index}"
@@ -274,12 +213,12 @@ def _usgs_nodal_plane(properties: dict[str, str], index: int) -> NodalPlane:
     )
 
 
-def _usgs_tensor(properties: dict[str, str]) -> dict[str, float]:
-    """The tensor components of a USGS moment tensor (see `nodal_planes_from_tensor`)."""
-    return {
-        component: float(properties[f"tensor-m{component}"])
-        for component in _USGS_TENSOR_COMPONENTS
-    }
+def _usgs_tensor(properties: dict[str, str]) -> list[float]:
+    """The tensor of a USGS moment tensor, as in `focal_mechanism.MOMENT_TENSOR_COMPONENTS`."""
+    return [
+        float(properties[f"tensor-{component}"])
+        for component in focal_mechanism.MOMENT_TENSOR_COMPONENTS
+    ]
 
 
 def _usgs_nodal_planes(properties: dict[str, str]) -> tuple[NodalPlane, NodalPlane]:
@@ -289,7 +228,7 @@ def _usgs_nodal_planes(properties: dict[str, str]) -> tuple[NodalPlane, NodalPla
     """
     if "nodal-plane-1-strike" in properties:
         return _usgs_nodal_plane(properties, 1), _usgs_nodal_plane(properties, 2)
-    return nodal_planes_from_tensor(_usgs_tensor(properties))
+    return focal_mechanism.nodal_planes_from_tensor(_usgs_tensor(properties))
 
 
 def usgs_solution_from_geojson(event: dict) -> CMTSolution:
@@ -298,7 +237,7 @@ def usgs_solution_from_geojson(event: dict) -> CMTSolution:
     The centroid is the moment tensor's own (``derived-*``), or the event's
     hypocentre where the product has none. The nodal planes are the
     product's own, or for a product that gives only the tensor, those of its
-    best double couple (see `nodal_planes_from_tensor`).
+    best double couple (see `focal_mechanism.nodal_planes_from_tensor`).
 
     Parameters
     ----------
@@ -367,25 +306,6 @@ def fetch_usgs_solution(event_id: str) -> CMTSolution:
         params={"eventid": event_id, "format": "geojson"},
     )
     return usgs_solution_from_geojson(json.loads(body))
-
-
-def classifier_region(region: str) -> str:
-    """The `source_modelling` region whose classifier a realisation region uses.
-
-    Parameters
-    ----------
-    region : str
-        The realisation's region, a `region_geo` key.
-
-    Returns
-    -------
-    str
-        The region, if `source_modelling` has it (the two packages share
-        keys), otherwise `CLASSIFIER_FALLBACK_REGION`.
-    """
-    if region in regions.list_regions():
-        return region
-    return CLASSIFIER_FALLBACK_REGION
 
 
 class SamplingStrategy(StrEnum):
@@ -540,7 +460,9 @@ def gcmt_to_realisation(
 
     magnitude = moment.moment_to_magnitude(solution.moment, bold_m=True)
     centroid = solution.centroid
-    classifier = focal_mechanism.CMTClassifier.load(classifier_region(region))
+    classifier = focal_mechanism.CMTClassifier.load(
+        region, fallback=CLASSIFIER_FALLBACK_REGION
+    )
 
     match nodal_plane:
         case NodalPlaneChoice.PLANE_1:

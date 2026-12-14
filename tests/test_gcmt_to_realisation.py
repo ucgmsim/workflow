@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-import numpy as np
 import pandas as pd
 import pyproj
 import pytest
@@ -296,7 +295,7 @@ def test_nodal_planes_from_tensor(ffp: Path) -> None:
     ]
     assert with_planes
     for properties in with_planes:
-        planes = gcmt_to_realisation.nodal_planes_from_tensor(
+        planes = focal_mechanism.nodal_planes_from_tensor(
             gcmt_to_realisation._usgs_tensor(properties)
         )
         published = gcmt_to_realisation._usgs_nodal_plane(properties, 1)
@@ -304,46 +303,6 @@ def test_nodal_planes_from_tensor(ffp: Path) -> None:
         assert all(
             focal_mechanism.kagan_angle(plane, published) < 1.0 for plane in planes
         )
-
-
-@pytest.mark.parametrize(
-    ("strike", "dip", "rake"),
-    [(30.0, 60.0, 90.0), (200.0, 45.0, -90.0), (310.0, 85.0, 5.0), (90.0, 20.0, 120.0)],
-)
-def test_nodal_planes_from_tensor_round_trip(
-    strike: float, dip: float, rake: float
-) -> None:
-    """A double couple's tensor (Aki & Richards, box 4.4) gives back its plane."""
-    phi, delta, lam = np.radians([strike, dip, rake])
-    sin, cos = np.sin, np.cos
-    m_xx = -(
-        sin(delta) * cos(lam) * sin(2 * phi) + sin(2 * delta) * sin(lam) * sin(phi) ** 2
-    )
-    m_xy = sin(delta) * cos(lam) * cos(2 * phi) + 0.5 * sin(2 * delta) * sin(lam) * sin(
-        2 * phi
-    )
-    m_xz = -(cos(delta) * cos(lam) * cos(phi) + cos(2 * delta) * sin(lam) * sin(phi))
-    m_yy = (
-        sin(delta) * cos(lam) * sin(2 * phi) - sin(2 * delta) * sin(lam) * cos(phi) ** 2
-    )
-    m_yz = -(cos(delta) * cos(lam) * sin(phi) - cos(2 * delta) * sin(lam) * cos(phi))
-    m_zz = sin(2 * delta) * sin(lam)
-    # (north, east, down) to (up, south, east).
-    tensor = {
-        "rr": m_zz,
-        "tt": m_xx,
-        "pp": m_yy,
-        "rt": m_xz,
-        "rp": -m_yz,
-        "tp": -m_xy,
-    }
-
-    planes = gcmt_to_realisation.nodal_planes_from_tensor(tensor)
-
-    assert all(
-        focal_mechanism.kagan_angle(plane, NodalPlane(strike, dip, rake)) < 1e-4
-        for plane in planes
-    )
 
 
 def http_response(status_code: int, body: dict | str) -> requests.Response:
@@ -519,15 +478,6 @@ def test_gcmt_to_realisation_rejects_solution_origin_for_usgs(
             catalogue=gcmt_to_realisation.Catalogue.USGS,
             solution_origin=solutions_ffp,
         )
-
-
-@pytest.mark.parametrize(
-    ("region", "expected"),
-    [("nz", "nz"), ("global", "global"), ("chile_square", "global")],
-)
-def test_classifier_region(region: str, expected: str) -> None:
-    """A region source_modelling has no data for uses the global classifier."""
-    assert gcmt_to_realisation.classifier_region(region) == expected
 
 
 def test_gcmt_to_realisation_from_usgs_tensor_only(tmp_path: Path) -> None:
