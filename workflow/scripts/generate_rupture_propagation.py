@@ -80,9 +80,9 @@ def generate_rupture_propagation(
     initial_fault : str
         The initial rupture fault.
     shypo : float, optional
-        Hypocentre s-coordinates.
+        Hypocentre s-coordinates. Must be given with `dhypo`.
     dhypo : float, optional
-        Hypocentre d-coordinates.
+        Hypocentre d-coordinates. Must be given with `shypo`.
     strategy : RuptureStrategy
         The rupture propagation strategy to use. Default is `RuptureStrategy.RANDOM`.
     min_connected_depth : float, optional
@@ -90,6 +90,9 @@ def generate_rupture_propagation(
     jump_cutoff : float, optional
         The maximum jump distance between faults in km.
     """
+    if (shypo is None) != (dhypo is None):
+        raise typer.BadParameter("The options shypo and dhypo must be given together.")
+
     seeds = realisations.Seeds.read_from_realisation_or_random(realisation_ffp)
     source_config = realisations.SourceConfig.read_from_realisation(realisation_ffp)
     faults = source_config.source_geometries
