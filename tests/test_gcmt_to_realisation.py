@@ -346,8 +346,8 @@ def test_nodal_planes_from_tensor_round_trip(
     )
 
 
-def usgs_response(status_code: int, body: dict | str) -> requests.Response:
-    """A response of the USGS event service."""
+def http_response(status_code: int, body: dict | str) -> requests.Response:
+    """A response of a catalogue web service."""
     response = requests.Response()
     response.status_code = status_code
     response._content = (json.dumps(body) if isinstance(body, dict) else body).encode()
@@ -430,7 +430,7 @@ def test_gcmt_to_realisation_from_usgs(tmp_path: Path) -> None:
     get = run_usgs(
         realisation_ffp,
         "us20003k7a",
-        usgs_response(200, usgs_event()),
+        http_response(200, usgs_event()),
         crs=pyproj.CRS.from_epsg(32719),
         region="global",
     )
@@ -475,9 +475,35 @@ def test_gcmt_to_realisation_unknown_usgs_event(
     realisation_ffp = tmp_path / "realisation.json"
 
     with pytest.raises(typer.BadParameter, match=f"HTTP {status_code}"):
-        run_usgs(realisation_ffp, "us0000none", usgs_response(status_code, body))
+        run_usgs(realisation_ffp, "us0000none", http_response(status_code, body))
 
     assert not realisation_ffp.exists()
+
+
+def test_read_geonet_solution_fetches_with_timeout(tmp_path: Path) -> None:
+    """The GeoNet file is fetched with the same timeout as the USGS service."""
+    with patch.object(
+        gcmt_to_realisation.requests,
+        "get",
+        return_value=http_response(200, SOLUTIONS.to_csv(index=False)),
+    ) as get:
+        solution = gcmt_to_realisation.read_geonet_solution("2016p858000", None)
+
+    assert get.call_args.args == (gcmt_to_realisation.MOMENT_TENSOR_SOLUTION_URL,)
+    assert get.call_args.kwargs["timeout"] == gcmt_to_realisation.CATALOGUE_TIMEOUT_S
+    assert solution.centroid_depth == 16.0
+
+
+def test_read_geonet_solution_http_error() -> None:
+    with (
+        patch.object(
+            gcmt_to_realisation.requests,
+            "get",
+            return_value=http_response(503, "Service Unavailable"),
+        ),
+        pytest.raises(ValueError, match="GeoNet.*HTTP 503: Service Unavailable"),
+    ):
+        gcmt_to_realisation.read_geonet_solution("2016p858000", None)
 
 
 def test_gcmt_to_realisation_rejects_solution_origin_for_usgs(
@@ -511,7 +537,7 @@ def test_gcmt_to_realisation_from_usgs_tensor_only(tmp_path: Path) -> None:
     run_usgs(
         realisation_ffp,
         "ci38457511",
-        usgs_response(200, usgs_event(USGS_TENSOR_ONLY_EVENT_FFP)),
+        http_response(200, usgs_event(USGS_TENSOR_ONLY_EVENT_FFP)),
         crs=pyproj.CRS.from_epsg(32611),
         region="global",
     )

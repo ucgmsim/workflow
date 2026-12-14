@@ -30,6 +30,8 @@ See the output of `gcmt-to-realisation --help`.
 """
 
 import dataclasses
+import io
+import json
 import warnings
 from enum import StrEnum, auto
 from pathlib import Path
@@ -69,8 +71,8 @@ MOMENT_TENSOR_SOLUTION_URL = "https://raw.githubusercontent.com/GeoNet/data/main
 NAN_PUBLIC_ID = "9999999"
 USGS_EVENT_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 """The USGS ComCat FDSN event service, queried for one event's detail GeoJSON."""
-USGS_TIMEOUT_S = 30.0
-"""How long to wait for the USGS event service, in seconds."""
+CATALOGUE_TIMEOUT_S = 30.0
+"""How long to wait for a catalogue's web service, in seconds."""
 CLASSIFIER_FALLBACK_REGION = "global"
 """The `source_modelling` region whose classifier is used for a realisation
 region that `source_modelling` has no data for."""
@@ -135,6 +137,22 @@ class CMTSolution:
         return np.array([self.latitude, self.longitude, self.centroid_depth])
 
 
+def _get(url: str, failure: str, params: dict[str, str] | None = None) -> str:
+    """The body of a catalogue's response, with `CATALOGUE_TIMEOUT_S`.
+
+    Raises
+    ------
+    ValueError
+        If the response is not OK; its message is `failure` with the status
+        and the first line of the body.
+    """
+    response = requests.get(url, params=params, timeout=CATALOGUE_TIMEOUT_S)
+    if response.status_code != requests.codes.ok:
+        reason = response.text.strip().partition("\n")[0]
+        raise ValueError(f"{failure} (HTTP {response.status_code}: {reason}).")
+    return response.text
+
+
 def read_geonet_solution(event_id: str, solution_origin: Path | None) -> CMTSolution:
     """Read a CMT solution from the GeoNet catalogue, or a CSV in its format.
 
@@ -154,10 +172,18 @@ def read_geonet_solution(event_id: str, solution_origin: Path | None) -> CMTSolu
     Raises
     ------
     ValueError
-        If the event is not in the solutions.
+        If the GeoNet file cannot be fetched, or the event is not in the
+        solutions.
     """
     solutions = pd.read_csv(
-        solution_origin or MOMENT_TENSOR_SOLUTION_URL, dtype={"PublicID": str}
+        solution_origin
+        or io.StringIO(
+            _get(
+                MOMENT_TENSOR_SOLUTION_URL,
+                "The GeoNet CMT solutions could not be fetched",
+            )
+        ),
+        dtype={"PublicID": str},
     )
     solutions = solutions[solutions["PublicID"] != NAN_PUBLIC_ID].set_index("PublicID")
 
@@ -334,19 +360,13 @@ def fetch_usgs_solution(event_id: str) -> CMTSolution:
         If the service does not return the event, or the event has no usable
         moment tensor.
     """
-    response = requests.get(
+    # 404 for an unknown event, 409 for one merged into another or deleted.
+    body = _get(
         USGS_EVENT_URL,
+        f"The USGS event service has no event {event_id}",
         params={"eventid": event_id, "format": "geojson"},
-        timeout=USGS_TIMEOUT_S,
     )
-    if response.status_code != requests.codes.ok:
-        # 404 for an unknown event, 409 for one merged into another or deleted.
-        reason = response.text.strip().partition("\n")[0]
-        raise ValueError(
-            f"The USGS event service has no event {event_id}"
-            f" (HTTP {response.status_code}: {reason})."
-        )
-    return usgs_solution_from_geojson(response.json())
+    return usgs_solution_from_geojson(json.loads(body))
 
 
 def classifier_region(region: str) -> str:
