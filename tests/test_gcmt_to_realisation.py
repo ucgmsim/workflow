@@ -1,7 +1,8 @@
 import dataclasses
 import json
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
@@ -45,6 +46,14 @@ SOLUTIONS = pd.DataFrame(
 )
 
 
+@pytest.fixture
+def solutions_ffp(tmp_path: Path) -> Path:
+    """`SOLUTIONS` written as a CSV in the GeoNet format."""
+    ffp = tmp_path / "solutions.csv"
+    SOLUTIONS.to_csv(ffp, index=False)
+    return ffp
+
+
 @pytest.mark.parametrize(
     "event_id, tect_type",
     [
@@ -54,10 +63,8 @@ SOLUTIONS = pd.DataFrame(
     ],
 )
 def test_gcmt_to_realisation_tectonic_type(
-    tmp_path: Path, event_id: str, tect_type: TectType
+    tmp_path: Path, solutions_ffp: Path, event_id: str, tect_type: TectType
 ) -> None:
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
     realisation_ffp = tmp_path / "realisation.json"
 
     gcmt_to_realisation.gcmt_to_realisation(
@@ -74,9 +81,9 @@ def test_gcmt_to_realisation_tectonic_type(
     assert empirical.models == defaults.models
 
 
-def test_gcmt_to_realisation_most_likely_nodal_plane(tmp_path: Path) -> None:
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
+def test_gcmt_to_realisation_most_likely_nodal_plane(
+    tmp_path: Path, solutions_ffp: Path
+) -> None:
     realisation_ffp = tmp_path / "realisation.json"
 
     gcmt_to_realisation.gcmt_to_realisation(
@@ -96,11 +103,12 @@ def test_gcmt_to_realisation_most_likely_nodal_plane(tmp_path: Path) -> None:
     assert plane.strike == pytest.approx(20.0, abs=0.5)
     assert plane.dip == pytest.approx(35.0, abs=0.5)
     assert Rakes.read_from_realisation(realisation_ffp).rakes["2103645"] == 79.0
+    assert RealisationMetadata.read_from_realisation(realisation_ffp).tag == "gcmt"
 
 
-def test_gcmt_to_realisation_tectonic_type_override(tmp_path: Path) -> None:
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
+def test_gcmt_to_realisation_tectonic_type_override(
+    tmp_path: Path, solutions_ffp: Path
+) -> None:
     realisation_ffp = tmp_path / "realisation.json"
 
     gcmt_to_realisation.gcmt_to_realisation(
@@ -156,6 +164,7 @@ LEONARD = magnitude_scaling.ScalingRelation.LEONARD2014
 )
 def test_gcmt_to_realisation_source_defaults(
     tmp_path: Path,
+    solutions_ffp: Path,
     event_id: str,
     tectonic_type: focal_mechanism.TectonicType | None,
     scaling_relation: magnitude_scaling.ScalingRelation | None,
@@ -163,8 +172,6 @@ def test_gcmt_to_realisation_source_defaults(
     relation: str,
 ) -> None:
     """The tectonic type picks the scaling relation and the source's own defaults."""
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
     realisation_ffp = tmp_path / "realisation.json"
 
     with patch.object(
@@ -216,10 +223,10 @@ def test_gcmt_to_realisation_source_defaults(
     )
 
 
-def test_gcmt_to_realisation_warns_below_scaling_range(tmp_path: Path) -> None:
+def test_gcmt_to_realisation_warns_below_scaling_range(
+    tmp_path: Path, solutions_ffp: Path
+) -> None:
     """A slab event below Contreras' magnitude range is extrapolated, with a warning."""
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
 
     with pytest.warns(UserWarning, match="out of range"):
         gcmt_to_realisation.gcmt_to_realisation(
@@ -241,11 +248,9 @@ def test_gcmt_to_realisation_warns_below_scaling_range(tmp_path: Path) -> None:
     ],
 )
 def test_gcmt_to_realisation_rejects_lone_hypocentre_option(
-    tmp_path: Path, hypocentre_option: dict[str, float]
+    tmp_path: Path, solutions_ffp: Path, hypocentre_option: dict[str, float]
 ) -> None:
     """Half of a hypocentre pair is rejected rather than silently ignored."""
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
     realisation_ffp = tmp_path / "realisation.json"
 
     with pytest.raises(typer.BadParameter, match="must be given together"):
@@ -280,30 +285,6 @@ def usgs_event(ffp: Path = USGS_EVENT_FFP) -> dict:
     return json.loads(ffp.read_text())
 
 
-def same_plane(plane: NodalPlane, expected: NodalPlane, tolerance: float) -> bool:
-    """Whether two nodal planes agree to within a tolerance in degrees."""
-    return all(
-        abs((x - y + 180) % 360 - 180) <= tolerance
-        for x, y in zip(plane, expected, strict=True)
-    )
-
-
-def same_planes(
-    planes: tuple[NodalPlane, NodalPlane],
-    expected: tuple[NodalPlane, NodalPlane],
-    tolerance: float,
-) -> bool:
-    """Whether two pairs of nodal planes are the same, in either order."""
-    first, second = planes
-    return (
-        same_plane(first, expected[0], tolerance)
-        and same_plane(second, expected[1], tolerance)
-    ) or (
-        same_plane(first, expected[1], tolerance)
-        and same_plane(second, expected[0], tolerance)
-    )
-
-
 @pytest.mark.parametrize("ffp", [USGS_EVENT_FFP, USGS_TENSOR_ONLY_EVENT_FFP])
 def test_nodal_planes_from_tensor(ffp: Path) -> None:
     """Each product's tensor gives its published nodal planes, to their rounding."""
@@ -315,23 +296,13 @@ def test_nodal_planes_from_tensor(ffp: Path) -> None:
     ]
     assert with_planes
     for properties in with_planes:
-        tensor = {
-            component: float(properties[f"tensor-m{component}"])
-            for component in gcmt_to_realisation.USGS_TENSOR_COMPONENTS
-        }
-        nodal_plane_1, nodal_plane_2 = (
-            NodalPlane(
-                *(
-                    float(properties[f"nodal-plane-{i}-{key}"])
-                    for key in ("strike", "dip", "rake")
-                )
-            )
-            for i in (1, 2)
+        planes = gcmt_to_realisation.nodal_planes_from_tensor(
+            gcmt_to_realisation._usgs_tensor(properties)
         )
-        assert same_planes(
-            gcmt_to_realisation.nodal_planes_from_tensor(tensor),
-            (nodal_plane_1, nodal_plane_2),
-            tolerance=0.6,
+        published = gcmt_to_realisation._usgs_nodal_plane(properties, 1)
+        # Published planes are rounded to whole degrees.
+        assert all(
+            focal_mechanism.kagan_angle(plane, published) < 1.0 for plane in planes
         )
 
 
@@ -369,8 +340,9 @@ def test_nodal_planes_from_tensor_round_trip(
 
     planes = gcmt_to_realisation.nodal_planes_from_tensor(tensor)
 
-    assert any(
-        same_plane(plane, NodalPlane(strike, dip, rake), 1e-6) for plane in planes
+    assert all(
+        focal_mechanism.kagan_angle(plane, NodalPlane(strike, dip, rake)) < 1e-4
+        for plane in planes
     )
 
 
@@ -382,6 +354,27 @@ def usgs_response(status_code: int, body: dict | str) -> requests.Response:
     return response
 
 
+def run_usgs(
+    realisation_ffp: Path, event_id: str, response: requests.Response, **kwargs: Any
+) -> MagicMock:
+    """Run `gcmt_to_realisation` on a USGS event, with the service mocked.
+
+    Returns the mock of `requests.get`.
+    """
+    with patch.object(
+        gcmt_to_realisation.requests, "get", return_value=response
+    ) as get:
+        gcmt_to_realisation.gcmt_to_realisation(
+            event_id,
+            DefaultsVersion.v24_2_2_1,
+            realisation_ffp,
+            gcmt_to_realisation.SourceType.FINITE_FAULT,
+            catalogue=gcmt_to_realisation.Catalogue.USGS,
+            **kwargs,
+        )
+    return get
+
+
 def test_usgs_solution_from_geojson() -> None:
     """The preferred moment tensor's centroid, moment and nodal planes are read."""
     solution = gcmt_to_realisation.usgs_solution_from_geojson(usgs_event())
@@ -391,8 +384,7 @@ def test_usgs_solution_from_geojson() -> None:
         longitude=-71.77,
         centroid_depth=25.5,
         moment=3.19e21,
-        nodal_plane_1=NodalPlane(180.0, 71.0, 92.0),
-        nodal_plane_2=NodalPlane(353.0, 19.0, 83.0),
+        nodal_planes=(NodalPlane(180.0, 71.0, 92.0), NodalPlane(353.0, 19.0, 83.0)),
     )
 
 
@@ -405,7 +397,7 @@ def test_usgs_solution_reads_slip_as_rake_and_hypocentre_without_centroid() -> N
 
     solution = gcmt_to_realisation.usgs_solution_from_geojson(event)
 
-    assert solution.nodal_plane_1 == NodalPlane(180.0, 71.0, 92.0)
+    assert solution.nodal_planes[0] == NodalPlane(180.0, 71.0, 92.0)
     assert (solution.latitude, solution.longitude, solution.centroid_depth) == (
         -31.5729,
         -71.6744,
@@ -417,7 +409,7 @@ def test_usgs_solution_without_moment_tensor() -> None:
     event = usgs_event()
     del event["properties"]["products"]["moment-tensor"]
 
-    with pytest.raises(typer.BadParameter, match="has no moment tensor"):
+    with pytest.raises(ValueError, match="has no moment tensor"):
         gcmt_to_realisation.usgs_solution_from_geojson(event)
 
 
@@ -427,7 +419,7 @@ def test_usgs_solution_without_nodal_planes() -> None:
         "nodal-plane-2-dip"
     ]
 
-    with pytest.raises(typer.BadParameter, match="us_20003k7a_mww.*nodal-plane-2-dip"):
+    with pytest.raises(ValueError, match="us_20003k7a_mww.*nodal-plane-2-dip"):
         gcmt_to_realisation.usgs_solution_from_geojson(event)
 
 
@@ -435,20 +427,13 @@ def test_gcmt_to_realisation_from_usgs(tmp_path: Path) -> None:
     """A realisation outside New Zealand from the USGS event, classified globally."""
     realisation_ffp = tmp_path / "realisation.json"
 
-    with patch.object(
-        gcmt_to_realisation.requests,
-        "get",
-        return_value=usgs_response(200, usgs_event()),
-    ) as get:
-        gcmt_to_realisation.gcmt_to_realisation(
-            "us20003k7a",
-            DefaultsVersion.v24_2_2_1,
-            realisation_ffp,
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
-            catalogue=gcmt_to_realisation.Catalogue.USGS,
-            crs=pyproj.CRS.from_epsg(32719),
-            region="global",
-        )
+    get = run_usgs(
+        realisation_ffp,
+        "us20003k7a",
+        usgs_response(200, usgs_event()),
+        crs=pyproj.CRS.from_epsg(32719),
+        region="global",
+    )
 
     assert get.call_args.kwargs["params"] == {
         "eventid": "us20003k7a",
@@ -489,28 +474,15 @@ def test_gcmt_to_realisation_unknown_usgs_event(
 ) -> None:
     realisation_ffp = tmp_path / "realisation.json"
 
-    with (
-        patch.object(
-            gcmt_to_realisation.requests,
-            "get",
-            return_value=usgs_response(status_code, body),
-        ),
-        pytest.raises(typer.BadParameter, match=f"HTTP {status_code}"),
-    ):
-        gcmt_to_realisation.gcmt_to_realisation(
-            "us0000none",
-            DefaultsVersion.v24_2_2_1,
-            realisation_ffp,
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
-            catalogue=gcmt_to_realisation.Catalogue.USGS,
-        )
+    with pytest.raises(typer.BadParameter, match=f"HTTP {status_code}"):
+        run_usgs(realisation_ffp, "us0000none", usgs_response(status_code, body))
 
     assert not realisation_ffp.exists()
 
 
-def test_gcmt_to_realisation_rejects_solution_origin_for_usgs(tmp_path: Path) -> None:
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
+def test_gcmt_to_realisation_rejects_solution_origin_for_usgs(
+    tmp_path: Path, solutions_ffp: Path
+) -> None:
 
     with pytest.raises(typer.BadParameter, match="only for the geonet catalogue"):
         gcmt_to_realisation.gcmt_to_realisation(
@@ -521,22 +493,6 @@ def test_gcmt_to_realisation_rejects_solution_origin_for_usgs(tmp_path: Path) ->
             catalogue=gcmt_to_realisation.Catalogue.USGS,
             solution_origin=solutions_ffp,
         )
-
-
-def test_gcmt_to_realisation_geonet_tag(tmp_path: Path) -> None:
-    solutions_ffp = tmp_path / "solutions.csv"
-    SOLUTIONS.to_csv(solutions_ffp, index=False)
-    realisation_ffp = tmp_path / "realisation.json"
-
-    gcmt_to_realisation.gcmt_to_realisation(
-        "2016p858000",
-        DefaultsVersion.v24_2_2_1,
-        realisation_ffp,
-        gcmt_to_realisation.SourceType.FINITE_FAULT,
-        solution_origin=solutions_ffp,
-    )
-
-    assert RealisationMetadata.read_from_realisation(realisation_ffp).tag == "gcmt"
 
 
 @pytest.mark.parametrize(
@@ -552,20 +508,13 @@ def test_gcmt_to_realisation_from_usgs_tensor_only(tmp_path: Path) -> None:
     """A preferred moment tensor without nodal planes is used, through its tensor."""
     realisation_ffp = tmp_path / "realisation.json"
 
-    with patch.object(
-        gcmt_to_realisation.requests,
-        "get",
-        return_value=usgs_response(200, usgs_event(USGS_TENSOR_ONLY_EVENT_FFP)),
-    ):
-        gcmt_to_realisation.gcmt_to_realisation(
-            "ci38457511",
-            DefaultsVersion.v24_2_2_1,
-            realisation_ffp,
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
-            catalogue=gcmt_to_realisation.Catalogue.USGS,
-            crs=pyproj.CRS.from_epsg(32611),
-            region="global",
-        )
+    run_usgs(
+        realisation_ffp,
+        "ci38457511",
+        usgs_response(200, usgs_event(USGS_TENSOR_ONLY_EVENT_FFP)),
+        crs=pyproj.CRS.from_epsg(32611),
+        region="global",
+    )
 
     empirical = EmpiricalParameters.read_from_realisation(realisation_ffp)
     assert empirical.tect_type is TectType.ACTIVE_SHALLOW

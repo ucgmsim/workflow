@@ -126,10 +126,13 @@ class CMTSolution:
     """Centroid depth (km)."""
     moment: float
     """Scalar seismic moment (N m)."""
-    nodal_plane_1: NodalPlane
-    """The first nodal plane."""
-    nodal_plane_2: NodalPlane
-    """The second nodal plane."""
+    nodal_planes: tuple[NodalPlane, NodalPlane]
+    """The two nodal planes."""
+
+    @property
+    def centroid(self) -> np.ndarray:
+        """The centroid as (lat, lon, depth in km)."""
+        return np.array([self.latitude, self.longitude, self.centroid_depth])
 
 
 def read_geonet_solution(event_id: str, solution_origin: Path | None) -> CMTSolution:
@@ -150,44 +153,30 @@ def read_geonet_solution(event_id: str, solution_origin: Path | None) -> CMTSolu
 
     Raises
     ------
-    typer.BadParameter
+    ValueError
         If the event is not in the solutions.
     """
-    if solution_origin:
-        solutions = pd.read_csv(solution_origin, dtype={"PublicID": str}).set_index(
-            "PublicID"
-        )
-    else:
-        solutions = pd.read_csv(MOMENT_TENSOR_SOLUTION_URL, dtype={"PublicID": str})
-        solutions = solutions[solutions["PublicID"] != NAN_PUBLIC_ID].set_index(
-            "PublicID"
-        )
+    solutions = pd.read_csv(
+        solution_origin or MOMENT_TENSOR_SOLUTION_URL, dtype={"PublicID": str}
+    )
+    solutions = solutions[solutions["PublicID"] != NAN_PUBLIC_ID].set_index("PublicID")
 
     if event_id not in solutions.index:
-        raise typer.BadParameter(
-            f"GCMT event ID {event_id} not found in the GCMT solutions.",
-            param_hint="EVENT_ID",
-        )
+        raise ValueError(f"GCMT event ID {event_id} not found in the GCMT solutions.")
     row = solutions.loc[event_id].to_dict()
     return CMTSolution(
         latitude=float(row["Latitude"]),
         longitude=float(row["Longitude"]),
         centroid_depth=float(row["CD"]),
         moment=moment.dyne_cm_to_newton_metre(float(row["Mo"])),
-        nodal_plane_1=NodalPlane(
-            float(row["strike1"]),
-            float(row["dip1"]),
-            float(row["rake1"]),
-        ),
-        nodal_plane_2=NodalPlane(
-            float(row["strike2"]),
-            float(row["dip2"]),
-            float(row["rake2"]),
+        nodal_planes=(
+            NodalPlane(float(row["strike1"]), float(row["dip1"]), float(row["rake1"])),
+            NodalPlane(float(row["strike2"]), float(row["dip2"]), float(row["rake2"])),
         ),
     )
 
 
-USGS_TENSOR_COMPONENTS = ("rr", "tt", "pp", "rt", "rp", "tp")
+_USGS_TENSOR_COMPONENTS = ("rr", "tt", "pp", "rt", "rp", "tp")
 """The moment tensor components of a USGS product (``tensor-mrr`` and so on),
 in (up, south, east) coordinates."""
 
@@ -251,12 +240,20 @@ def _usgs_nodal_plane(properties: dict[str, str], index: int) -> NodalPlane:
     """Read nodal plane 1 or 2 from the properties of a USGS moment tensor."""
     prefix = f"nodal-plane-{index}"
     # Some products name the rake "slip".
-    rake = properties.get(f"{prefix}-rake", properties.get(f"{prefix}-slip"))
+    rake = properties.get(f"{prefix}-rake") or properties[f"{prefix}-slip"]
     return NodalPlane(
         float(properties[f"{prefix}-strike"]),
         float(properties[f"{prefix}-dip"]),
-        float(rake),  # ty: ignore[invalid-argument-type]
+        float(rake),
     )
+
+
+def _usgs_tensor(properties: dict[str, str]) -> dict[str, float]:
+    """The tensor components of a USGS moment tensor (see `nodal_planes_from_tensor`)."""
+    return {
+        component: float(properties[f"tensor-m{component}"])
+        for component in _USGS_TENSOR_COMPONENTS
+    }
 
 
 def _usgs_nodal_planes(properties: dict[str, str]) -> tuple[NodalPlane, NodalPlane]:
@@ -266,12 +263,7 @@ def _usgs_nodal_planes(properties: dict[str, str]) -> tuple[NodalPlane, NodalPla
     """
     if "nodal-plane-1-strike" in properties:
         return _usgs_nodal_plane(properties, 1), _usgs_nodal_plane(properties, 2)
-    return nodal_planes_from_tensor(
-        {
-            component: float(properties[f"tensor-m{component}"])
-            for component in USGS_TENSOR_COMPONENTS
-        }
-    )
+    return nodal_planes_from_tensor(_usgs_tensor(properties))
 
 
 def usgs_solution_from_geojson(event: dict) -> CMTSolution:
@@ -294,27 +286,24 @@ def usgs_solution_from_geojson(event: dict) -> CMTSolution:
 
     Raises
     ------
-    typer.BadParameter
+    ValueError
         If the event has no moment tensor, or its preferred moment tensor has
         no nodal planes or scalar moment.
     """
     event_id = event["id"]
     moment_tensors = event["properties"].get("products", {}).get("moment-tensor", [])
     if not moment_tensors:
-        raise typer.BadParameter(
-            f"The USGS event {event_id} has no moment tensor.", param_hint="EVENT_ID"
-        )
+        raise ValueError(f"The USGS event {event_id} has no moment tensor.")
     # ComCat lists the products of a type with the preferred one first.
     product = moment_tensors[0]
     properties = product["properties"]
     try:
-        nodal_plane_1, nodal_plane_2 = _usgs_nodal_planes(properties)
+        nodal_planes = _usgs_nodal_planes(properties)
         scalar_moment = float(properties["scalar-moment"])
-    except (KeyError, TypeError) as error:
-        raise typer.BadParameter(
+    except KeyError as error:
+        raise ValueError(
             f"The preferred moment tensor of the USGS event {event_id}"
-            f" ({product['code']}) has no {error}.",
-            param_hint="EVENT_ID",
+            f" ({product['code']}) has no {error}."
         ) from error
     longitude, latitude, depth = event["geometry"]["coordinates"]
     return CMTSolution(
@@ -322,8 +311,7 @@ def usgs_solution_from_geojson(event: dict) -> CMTSolution:
         longitude=float(properties.get("derived-longitude", longitude)),
         centroid_depth=float(properties.get("derived-depth", depth)),
         moment=scalar_moment,
-        nodal_plane_1=nodal_plane_1,
-        nodal_plane_2=nodal_plane_2,
+        nodal_planes=nodal_planes,
     )
 
 
@@ -342,7 +330,7 @@ def fetch_usgs_solution(event_id: str) -> CMTSolution:
 
     Raises
     ------
-    typer.BadParameter
+    ValueError
         If the service does not return the event, or the event has no usable
         moment tensor.
     """
@@ -353,11 +341,10 @@ def fetch_usgs_solution(event_id: str) -> CMTSolution:
     )
     if response.status_code != requests.codes.ok:
         # 404 for an unknown event, 409 for one merged into another or deleted.
-        reason = response.text.strip().splitlines()[0] if response.text else ""
-        raise typer.BadParameter(
+        reason = response.text.strip().partition("\n")[0]
+        raise ValueError(
             f"The USGS event service has no event {event_id}"
-            f" (HTTP {response.status_code}: {reason}).",
-            param_hint="EVENT_ID",
+            f" (HTTP {response.status_code}: {reason})."
         )
     return usgs_solution_from_geojson(response.json())
 
@@ -522,33 +509,31 @@ def gcmt_to_realisation(
             "The option solution_origin is only for the geonet catalogue."
         )
 
-    match catalogue:
-        case Catalogue.GEONET:
-            solution = read_geonet_solution(event_id, solution_origin)
-        case Catalogue.USGS:
-            solution = fetch_usgs_solution(event_id)
+    try:
+        match catalogue:
+            case Catalogue.GEONET:
+                solution = read_geonet_solution(event_id, solution_origin)
+            case Catalogue.USGS:
+                solution = fetch_usgs_solution(event_id)
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint="EVENT_ID") from error
 
-    latitude = solution.latitude
-    longitude = solution.longitude
-    centroid_depth = solution.centroid_depth
-    nodal_plane_1 = solution.nodal_plane_1
-    nodal_plane_2 = solution.nodal_plane_2
     magnitude = moment.moment_to_magnitude(solution.moment, bold_m=True)
-    centroid = np.array([latitude, longitude, centroid_depth])
+    centroid = solution.centroid
     classifier = focal_mechanism.CMTClassifier.load(classifier_region(region))
 
     match nodal_plane:
         case NodalPlaneChoice.PLANE_1:
-            selected_nodal_plane = nodal_plane_1
+            selected_nodal_plane = solution.nodal_planes[0]
         case NodalPlaneChoice.PLANE_2:
-            selected_nodal_plane = nodal_plane_2
+            selected_nodal_plane = solution.nodal_planes[1]
         case NodalPlaneChoice.MOST_LIKELY:
             selected_nodal_plane = classifier.most_likely_nodal_plane(
-                centroid, nodal_plane_1, nodal_plane_2
+                centroid, *solution.nodal_planes
             )
 
     if tectonic_type is None:
-        tectonic_type = classifier.tectonic_type(centroid, nodal_plane_1, nodal_plane_2)
+        tectonic_type = classifier.tectonic_type(centroid, *solution.nodal_planes)
     empirical_parameters = EmpiricalParameters.read_from_defaults(defaults_version)
     empirical_parameters.tect_type = TECT_TYPES[tectonic_type]
     if scaling_relation is None:
@@ -564,9 +549,7 @@ def gcmt_to_realisation(
     # Create source based on source_type parameter
     if source_type == SourceType.POINT_SOURCE:
         source_geometry = sources.Point.from_lat_lon_depth(
-            point_coordinates=np.array(
-                [latitude, longitude, centroid_depth * 1000]
-            ),  # Convert km to meters
+            point_coordinates=centroid * [1, 1, 1000],  # Convert km to metres
             length_m=length * 1000,  # convert km to metres
             width_m=width * 1000,  # convert km to metres
             strike=selected_nodal_plane.strike,
@@ -629,7 +612,7 @@ def gcmt_to_realisation(
         defaults_version,
         {
             event_id: defaults.source_overrides(
-                defaults_version, tectonic_type.value, centroid_depth
+                defaults_version, tectonic_type.value, solution.centroid_depth
             )
         },
     )
