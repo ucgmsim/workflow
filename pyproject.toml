@@ -18,7 +18,7 @@ dependencies = [
   "qcore-utils[cli]>=2026.10.1",
   "hf-simulation>=2026.12.1",
   "site-calculation>=2026.12.1",
-  "source_modelling>=2026.12.2",
+  "source_modelling>=2026.12.3",
   "nzcvm>=2026.12.4",
   "rupture-generator>=2026.12.1",
   "region-geo>=2026.12.2",
@@ -66,11 +66,6 @@ dev = ["ruff>=0.16.5", "deptry", "ty>=0.0.75", "npdlint"]
 # part, so `import numcodecs` (and hence zarr) crashes on zfpy 1.0.1.post0.
 # zfpy arrives transitively via nzcvm. Drop once numcodecs parses versions properly.
 constraint-dependencies = ["zfpy!=1.0.1.post0"]
-
-[tool.uv.sources]
-# PROVISIONAL: nodal_planes_from_tensor and the region fallback from
-# ucgmsim/source_modelling#224. Replace with a version bound once released.
-source_modelling = { git = "https://github.com/ucgmsim/source_modelling", branch = "tensor-nodal-planes" }
 
 [tool.ty.src]
 # Generated/dynamic schema definitions that ty cannot usefully analyse.

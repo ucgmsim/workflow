@@ -2983,8 +2983,8 @@ wheels = [
 
 [[package]]
 name = "source-modelling"
-version = "2026.12.3.dev1+gf2a399592"
-source = { git = "https://github.com/ucgmsim/source_modelling?branch=tensor-nodal-planes#f2a3995926164b99e25156b7a3dafb61227ce9e5" }
+version = "2026.12.3"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "networkx" },
     { name = "numba" },
@@ -2996,6 +2996,29 @@ dependencies = [
     { name = "scipy" },
     { name = "shapely" },
     { name = "xarray" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2e/2f/3154e1460beb5807b7f875928e0d4083436b1f586139bf5e0e02bb7fec95/source_modelling-2026.12.3.tar.gz", hash = "sha256:4c80aad93abcd4bc845ded6cf16d0ab12fe4c33fefce1e363e22533a29f1f866", size = 6807559, upload-time = "2026-12-14T07:15:16.2Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3f/92/9cd2feda0b3635015d106e49943fdf958f653f8a1f259a63979829f3f7de/source_modelling-2026.12.3-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:b668af7bae2cd42e97418e470382f75ab5c514759e92b52264ad76e5cc045d47", size = 6988296, upload-time = "2026-12-14T07:14:39.407Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/95/5fa37bf2ebc71443b71529606478ba3973e30c80ceaab55518aa11f78b4e/source_modelling-2026.12.3-cp313-cp313-macosx_11_0_x86_64.whl", hash = "sha256:33706e60cd9bf5735c39eb8d02de4a802e97db2fe9c7c1ddf5ee9d5686c614cb", size = 6996678, upload-time = "2026-12-14T07:14:41.018Z" },
+    { url = "https://files.pythonhosted.org/packages/15/2a/bd770905218cfc77bb3f066f9ad74c196f9f59929137f8e726eae4c829f3/source_modelling-2026.12.3-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:aad8a608703c92bf922c6c2c54473139846c5553ccd2c5014d00589e94a869da", size = 7017087, upload-time = "2026-12-14T07:14:42.726Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/ab/45b497172858cb14299329aa34aade5ce5edeb375cd3d36ce076f1ac6130/source_modelling-2026.12.3-cp313-cp313-win_amd64.whl", hash = "sha256:f2f3beba7fbc70bb86adba89d88352c87c4097c7435780ab61b163cad2fdb6e8", size = 6898574, upload-time = "2026-12-14T07:14:44.679Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/d8/78bede35a3a124fa5eda4f4e867abdd3710a1c8343fd3d02feeda0e39b06/source_modelling-2026.12.3-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:91e1789d34bf03cb4b0e62578a8b5210d801425c1b6530ddf1d3d1c0b19f38fe", size = 6987860, upload-time = "2026-12-14T07:14:46.753Z" },
+    { url = "https://files.pythonhosted.org/packages/af/b5/5f05cf7119cc2df1e1d7d9bcb8623511ff7927243926eb97a92f996b44fd/source_modelling-2026.12.3-cp314-cp314-macosx_11_0_x86_64.whl", hash = "sha256:7979ab1aa86a6c9d90d5c22438182ee474c381efdc75fbd338ad0651bd6b22da", size = 6996615, upload-time = "2026-12-14T07:14:48.75Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/98/24af61f3ac995f8e6cedac97c0fd989903b0e746cb85d334010aa2bc9ee3/source_modelling-2026.12.3-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:8ca121d24896d304ba43c42df21e302806aa1d25b000e8917b1bd20e456b31f2", size = 7017008, upload-time = "2026-12-14T07:14:50.693Z" },
+    { url = "https://files.pythonhosted.org/packages/73/bf/c80a4a428274aeaf8409abb6248ec66616f584b3780c22e3e323770d6c55/source_modelling-2026.12.3-cp314-cp314-win_amd64.whl", hash = "sha256:062fbbd4f9b557bdcef3988956c9045786aa9ade1520b8bcfe6bd9131e23dc6d", size = 6907521, upload-time = "2026-12-14T07:14:52.595Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/c6/924984879e565b455c3aa63819ee6d25a93daf4157834ea140739e3568c6/source_modelling-2026.12.3-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:fc30e53bda6c83b01cafab4ff49c1d787fa746a4855b677b4c0a320d496d32d9", size = 6985491, upload-time = "2026-12-14T07:14:54.447Z" },
+    { url = "https://files.pythonhosted.org/packages/99/7d/82f435c6720c567db3edaa1844e8be9edf7b98dc0df6025ac9ee556defe8/source_modelling-2026.12.3-cp314-cp314t-macosx_11_0_x86_64.whl", hash = "sha256:5b40491693e9c6850417ca91aca027e913fd7c305f6a768a9c7d02282c3d4b53", size = 6993264, upload-time = "2026-12-14T07:14:56.361Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/42/a4e49a4b9eefbbb52ce37eb8bfb812cec2541356bc587e5b33d71d3b9b14/source_modelling-2026.12.3-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:d43fa3c5ae93402d645dc571e7af2d38899e4d5b91fc5efdea4f6ba512241f4d", size = 7015346, upload-time = "2026-12-14T07:14:58.284Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/92/cd55a367dbbca46df855474326e8628055c3bf522cb4df5fd3470b082929/source_modelling-2026.12.3-cp314-cp314t-win_amd64.whl", hash = "sha256:875a438478bdf1dfcacbb97be9361a225b77e95377b59fa1d1f49a988dc43ccf", size = 6907340, upload-time = "2026-12-14T07:15:00.681Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/0e/24b21cb139f647b4ec74978b6b2abdea3597865783b5880a531a069762df/source_modelling-2026.12.3-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:43ab82131d8ff5cb9d53ddfe9218c1cb4fa019391a9d30c678196cc4b338b0be", size = 6987815, upload-time = "2026-12-14T07:15:02.382Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/58/424dccc767e064e8a229c9c69265a398e9562c063feea632ca481362be05/source_modelling-2026.12.3-cp315-cp315-macosx_11_0_x86_64.whl", hash = "sha256:d3d6eaa8398148d9cd37d2ed699c017463d9cec00dc8c1de10cb32ccfcd39bc4", size = 6996627, upload-time = "2026-12-14T07:15:04.158Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/b1/29eca9e5bd14a72139275f7ff6f0b3b85c0a92bfd2a0989962d4e0300729/source_modelling-2026.12.3-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:b83bcf93b47ed35a4826c7e92f1ab32b54c5865a93a952aaa422f0fcf7705457", size = 7016917, upload-time = "2026-12-14T07:15:05.947Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/d9/36586bbb48ac261c250b8154a5c085ac214a58b8656291ecea37571d62b1/source_modelling-2026.12.3-cp315-cp315-win_amd64.whl", hash = "sha256:8a01eb87007bc2f72875ab508a0c8583bda5d395530a8309700aa40589ab2c3d", size = 6907560, upload-time = "2026-12-14T07:15:07.617Z" },
+    { url = "https://files.pythonhosted.org/packages/df/e0/9a98d2e9005fcb198b5aca7f4f4c2e37d439ba224f3338fad76f7a2fc678/source_modelling-2026.12.3-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:18fd223834728bcb3499bb09238d1b34dbc3a18b879d9ecd528cf8e16911f29a", size = 6985392, upload-time = "2026-12-14T07:15:09.282Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/29/468d71a4e310df069655d689f4ae6f24e2a08f9e7550c7f28f6cc079e376/source_modelling-2026.12.3-cp315-cp315t-macosx_11_0_x86_64.whl", hash = "sha256:913d8762c6413e8a9c82a19f807e6b9accfc74943c7cb24a7caeb5919139cbf2", size = 6993304, upload-time = "2026-12-14T07:15:10.924Z" },
+    { url = "https://files.pythonhosted.org/packages/35/f0/d22e97dc9efb2a467f3acf3810b34e0eeb896515816e81dd3095f441f65b/source_modelling-2026.12.3-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:882692d8c3097e05b7669e264a1f00c962ca2ad1938a4dbbd230d1c3f4c22356", size = 7015371, upload-time = "2026-12-14T07:15:12.895Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/27/78c70baa766163f63f6819b61136ee225573ec7c245555413745ffe851ab/source_modelling-2026.12.3-cp315-cp315t-win_amd64.whl", hash = "sha256:4896c073753aa51e4584d603c44d9c7a80650794be74bc291ed6f8feeb4fe353", size = 6907510, upload-time = "2026-12-14T07:15:14.434Z" },
 ]
 
 [[package]]
@@ -3461,7 +3484,7 @@ requires-dist = [
     { name = "scipy-stubs", marker = "extra == 'types'" },
     { name = "shapely" },
     { name = "site-calculation", specifier = ">=2026.12.1" },
-    { name = "source-modelling", git = "https://github.com/ucgmsim/source_modelling?branch=tensor-nodal-planes" },
+    { name = "source-modelling", specifier = ">=2026.12.3" },
     { name = "structlog" },
     { name = "tomli-w" },
     { name = "tqdm" },
