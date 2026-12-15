@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 from hypothesis import given
@@ -26,7 +27,7 @@ from workflow.realisations import (
     HFConfig,
     RuptureVelocity,
 )
-from workflow.scripts import hf_sim
+from workflow.scripts import generate_stoch, hf_sim
 
 
 def test_build_config_mirrors_the_realisation() -> None:
@@ -171,6 +172,53 @@ def _write_stoch(
         {"/": xr.Dataset(attrs={"dx": 1.25, "dy": 1.5}), **planes}
     ).to_netcdf(stoch_ffp, engine="h5netcdf")
     return planes
+
+
+def test_read_stoch_matches_the_engine_that_wrote_the_file(tmp_path: Path) -> None:
+    """`generate-stoch` writes with h5netcdf, but `read_stoch` reads with netCDF4. Both
+    give the same planes, in SRF order, whether or not a plane has a `source`."""
+    header = pd.DataFrame(
+        {
+            "elon": 172.0 + np.arange(12) / 7,
+            "elat": -43.0,
+            "nstk": 4,
+            "ndip": 2,
+            "len": 4.0,
+            "wid": 2.0,
+            "stk": 45.5,
+            "dip": 60.25,
+            "dtop": 1.5,
+            "shyp": 0.25,
+            "dhyp": 1.0,
+        }
+    )
+    rng = np.random.default_rng(0)
+    points = pd.DataFrame(
+        {
+            name: rng.uniform(1, 100, 12 * 8)
+            for name in ("slip", "rake", "rise", "tinit")
+        }
+    )
+    stoch = generate_stoch.convert_srf_to_stoch(
+        header, points, 1.25, 1.5, [50.0] * 12, ["crustal"] * 12
+    )
+    del stoch["plane_3"].attrs["source"]
+    stoch_ffp = tmp_path / "stoch.h5"
+    stoch.to_netcdf(stoch_ffp, engine="h5netcdf")
+
+    dx, dy, planes = hf_sim.read_stoch(stoch_ffp)
+
+    assert (dx, dy) == (1.25, 1.5)
+    with xr.open_datatree(stoch_ffp, engine="h5netcdf") as tree:
+        assert len(planes) == len(tree.children) == 12
+        for i, plane in enumerate(planes):
+            expected = tree[f"plane_{i}"].to_dataset()
+            xr.testing.assert_identical(plane, expected)
+            assert plane.dtypes == expected.dtypes
+            assert {name: type(value) for name, value in plane.attrs.items()} == {
+                name: type(value) for name, value in expected.attrs.items()
+            }
+    assert [i for i, plane in enumerate(planes) if "source" not in plane.attrs] == [3]
 
 
 @pytest.fixture

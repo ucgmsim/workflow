@@ -160,7 +160,9 @@ def read_stoch(stoch_ffp: Path) -> tuple[float, float, list[xr.Dataset]]:
     planes : list of xr.Dataset
         Each plane of the slip model, in SRF order.
     """
-    with xr.open_datatree(stoch_ffp, engine="h5netcdf") as tree:
+    # Not h5netcdf, which finds each dimension's name by searching the whole file, so its
+    # time to open a stoch file is quadratic in the planes.
+    with xr.open_datatree(stoch_ffp, engine="netcdf4") as tree:
         # HDF5 lists groups by name, so plane_10 would come before plane_2.
         names = sorted(tree.children, key=lambda name: int(name.removeprefix("plane_")))
         planes = [tree[name].to_dataset().load() for name in names]
