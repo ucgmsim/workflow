@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -1770,7 +1770,7 @@ wheels = [
 
 [[package]]
 name = "nshmdb"
-version = "2026.12.1"
+version = "2026.12.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
@@ -1780,9 +1780,9 @@ dependencies = [
     { name = "source-modelling" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7a/8a/90ca2962efcb5a16528abbb9ec4cc6be0641050fcc1a5da127936c810609/nshmdb-2026.12.1.tar.gz", hash = "sha256:582a2e424d0a80c6f20b388ab507a26f21531010350de961582acb9ec024c48d", size = 132133, upload-time = "2026-12-13T00:32:12.031Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6b/c7/c7a6fad146dee8ac2ebf6c8e89d53b6ad9d2a855f32efc9bc1bcc4839f10/nshmdb-2026.12.2.tar.gz", hash = "sha256:867726d0150b3c2ed75bd64ca04cb351bc93576d78ae324adda59405df756e14", size = 132476, upload-time = "2026-12-15T20:07:51.487Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/06/54e1f84b9662dc875d92ce3061f1c40c0355ca932aff5ceb8bee77e3ff5c/nshmdb-2026.12.1-py3-none-any.whl", hash = "sha256:cbff97bf030c6adc2d6a88fba6009cfa7cf2ce3364bea39604f5f73529458e92", size = 24559, upload-time = "2026-12-13T00:32:10.973Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/ef/aa7bdd67654ecfb7d7ba7adbb6604de4cca8d3aee60f5d7652a398e44f7f/nshmdb-2026.12.2-py3-none-any.whl", hash = "sha256:07f4c3cb648108dec00d441f0ec1e02ff6b2c98f1871404c474738ad601840d5", size = 24961, upload-time = "2026-12-15T20:07:50.474Z" },
 ]
 
 [[package]]
@@ -3461,7 +3461,7 @@ requires-dist = [
     { name = "hypothesis", extras = ["numpy"], marker = "extra == 'test'", specifier = ">=6.0.0" },
     { name = "im-calculation", specifier = ">=2026.11.2" },
     { name = "npdlint", marker = "extra == 'dev'" },
-    { name = "nshmdb", specifier = ">=2026.12.1" },
+    { name = "nshmdb", specifier = ">=2026.12.2" },
     { name = "numpy" },
     { name = "nzcvm", specifier = ">=2026.12.4" },
     { name = "pandas", extras = ["hdf5", "parquet"] },
