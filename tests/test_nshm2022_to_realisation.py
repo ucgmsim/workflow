@@ -11,7 +11,7 @@ import pytest
 import typer
 from pyproj import Geod
 
-from nshmdb.read import FaultSection, Rupture
+from nshmdb.read import FaultSection
 from source_modelling.sources import Fault, Plane
 from workflow import crs as realisation_crs
 from workflow import defaults
@@ -210,34 +210,6 @@ def _section(fault_name: str, name: str, rake: float = 90.0) -> FaultSection:
     return FaultSection(
         0, fault_name, name, np.zeros((2, 2)), 60.0, 90.0, rake, 0.0, 10.0
     )
-
-
-def test_fault_sections_crustal() -> None:
-    """Each crustal fault, and each part of a split one, gets its fault's sections."""
-    alpha = [_section("Alpha", "a0"), _section("Alpha", "a2")]
-    beta = [_section("Beta", "b0")]
-    rupture = Rupture("crustal", 1, 7.0, 90.0, 1.0, 1.0, [*alpha, *beta])
-    assert nshm2022_to_realisation.fault_sections(
-        rupture, ["Alpha (1)", "Alpha (2)", "Beta"]
-    ) == {"Alpha (1)": alpha, "Alpha (2)": alpha, "Beta": beta}
-
-
-def test_fault_sections_crustal_name_with_parenthesis() -> None:
-    """A fault name that itself ends in parentheses is not taken for a part."""
-    sections = [_section("Wairau (offshore)", "w0")]
-    rupture = Rupture("crustal", 1, 7.0, 90.0, 1.0, 1.0, sections)
-    assert nshm2022_to_realisation.fault_sections(rupture, ["Wairau (offshore)"]) == {
-        "Wairau (offshore)": sections
-    }
-
-
-def test_fault_sections_subduction() -> None:
-    """Each subduction fault section is its own fault."""
-    first, second = _section("Hikurangi", "s1"), _section("Hikurangi", "s2")
-    rupture = Rupture("hikurangi", 1, 8.0, 90.0, 1.0, 1.0, [first, second])
-    assert nshm2022_to_realisation.fault_sections(
-        rupture, ["Hikurangi: s1", "Hikurangi: s2"]
-    ) == {"Hikurangi: s1": [first], "Hikurangi: s2": [second]}
 
 
 def test_mean_rake_wraps() -> None:

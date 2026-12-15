@@ -35,8 +35,6 @@ See the output of `nshm2022-to-realisation --help`.
 """
 
 import random
-from collections import defaultdict
-from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -46,7 +44,7 @@ import numpy.typing as npt
 import typer
 from scipy.cluster.hierarchy import DisjointSet
 
-from nshmdb.read import NSHMDB, FaultSection, Rupture
+from nshmdb.read import NSHMDB, Component, FaultSection
 from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import magnitude_scaling, moment, rupture_propagation, sources
@@ -66,14 +64,6 @@ from workflow.realisations import (
 )
 
 app = typer.Typer()
-
-
-class Component(StrEnum):
-    """An NSHM 2022 component with fault sources."""
-
-    crustal = "crustal"
-    hikurangi = "hikurangi"
-    puysegur = "puysegur"
 
 
 class SamplingStrategy(StrEnum):
@@ -146,44 +136,6 @@ def default_magnitude_estimation(
     return {
         fault_name: moment.moment_to_magnitude(fault_moment, bold_m=True)
         for fault_name, fault_moment in segment_moments.items()
-    }
-
-
-def fault_sections(
-    rupture: Rupture, fault_names: Iterable[str]
-) -> dict[str, list[FaultSection]]:
-    """Find the fault sections of each fault of a rupture.
-
-    `Rupture.faults` names a crustal fault by its fault name, or
-    ``"<fault name> (<n>)"`` when the rupture skips fault sections of it, and
-    each subduction fault section by ``"<fault name>: <fault section name>"``.
-
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-    fault_names : Iterable[str]
-        The keys of ``rupture.faults``.
-
-    Returns
-    -------
-    dict[str, list[FaultSection]]
-        The fault sections of each fault. A crustal fault that the rupture
-        splits into parts gets every fault section of the fault in the rupture.
-    """
-    if rupture.component != Component.crustal:
-        return {
-            f"{section.fault_name}: {section.name}": [section]
-            for section in rupture.sections
-        }
-    sections_by_fault: dict[str, list[FaultSection]] = defaultdict(list)
-    for section in rupture.sections:
-        sections_by_fault[section.fault_name].append(section)
-    return {
-        name: sections_by_fault[
-            name if name in sections_by_fault else name.rsplit(" (", 1)[0]
-        ]
-        for name in fault_names
     }
 
 
@@ -377,6 +329,7 @@ def generate_realisation(
         Scientific default parameters version to use.
     component : Component, optional
         The NSHM component rupture_id belongs to. Defaults to crustal.
+        The slab component has only point sources, so it has no ruptures.
         rupture_id is an NSHM id, unique only within one component, not
         a database primary key.
     initial_fault : str, optional
@@ -447,7 +400,6 @@ def generate_realisation(
             print(f"No {component} rupture with NSHM ID {rupture_id} in {nshmdb_path}.")
             raise typer.Exit(code=1) from None
         rupture_faults = rupture.faults
-        sections = fault_sections(rupture, rupture_faults)
 
         if initial_fault and initial_fault not in rupture_faults:
             print(
@@ -470,7 +422,7 @@ def generate_realisation(
 
     rakes = {
         fault_name: mean_rake(section_list)
-        for fault_name, section_list in sections.items()
+        for fault_name, section_list in rupture.fault_parts.items()
     }
     avg_rake_vector = np.mean(list(Rakes(rakes).as_vectors().values()), axis=0)
     avg_rake = np.degrees(np.arctan2(avg_rake_vector[1], avg_rake_vector[0]))
