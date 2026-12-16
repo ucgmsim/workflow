@@ -32,7 +32,6 @@ See the output of `gcmt-to-realisation --help`.
 import dataclasses
 import io
 import json
-import warnings
 from enum import StrEnum, auto
 from pathlib import Path
 from typing import Annotated, TextIO
@@ -43,28 +42,18 @@ import pyproj
 import requests
 import typer
 
-from gm_models.constants import TectType
 from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import (
     focal_mechanism,
     magnitude_scaling,
     moment,
-    sources,
 )
 from source_modelling.community_fault_model import NodalPlane
 from workflow import crs as realisation_crs
-from workflow import defaults, realisations
 from workflow import region as realisation_region
+from workflow import single_source
 from workflow.defaults import DefaultsVersion
-from workflow.realisations import (
-    EmpiricalParameters,
-    Magnitudes,
-    Rakes,
-    RealisationMetadata,
-    RupturePropagationConfig,
-    SourceConfig,
-)
 
 MOMENT_TENSOR_SOLUTION_URL = "https://raw.githubusercontent.com/GeoNet/data/main/moment-tensor/GeoNet_CMT_solutions.csv"
 NAN_PUBLIC_ID = "9999999"
@@ -75,19 +64,6 @@ CATALOGUE_TIMEOUT_S = 30.0
 CLASSIFIER_FALLBACK_REGION = "global"
 """The `source_modelling` region whose classifier is used for a realisation
 region that `source_modelling` has no data for."""
-TECT_TYPES = {
-    focal_mechanism.TectonicType.CRUSTAL: TectType.ACTIVE_SHALLOW,
-    focal_mechanism.TectonicType.INTERFACE: TectType.SUBDUCTION_INTERFACE,
-    focal_mechanism.TectonicType.SLAB: TectType.SUBDUCTION_SLAB,
-}
-"""The ground motion model tectonic type for each tectonic type."""
-SCALING_RELATIONS = {
-    focal_mechanism.TectonicType.CRUSTAL: magnitude_scaling.ScalingRelation.LEONARD2014,
-    # Contreras (2022), from the group's subduction parameters summary (2026-04-09).
-    focal_mechanism.TectonicType.INTERFACE: magnitude_scaling.ScalingRelation.CONTRERAS_INTERFACE2017,
-    focal_mechanism.TectonicType.SLAB: magnitude_scaling.ScalingRelation.CONTRERAS_SLAB2020,
-}
-"""The default magnitude scaling relation for each tectonic type."""
 app = typer.Typer()
 
 
@@ -475,58 +451,11 @@ def gcmt_to_realisation(
 
     if tectonic_type is None:
         tectonic_type = classifier.tectonic_type(centroid, *solution.nodal_planes)
-    empirical_parameters = EmpiricalParameters.read_from_defaults(defaults_version)
-    empirical_parameters.tect_type = TECT_TYPES[tectonic_type]
-    if scaling_relation is None:
-        scaling_relation = SCALING_RELATIONS[tectonic_type]
 
-    # Calculate dip direction from strike (strike + 90 degrees for right-hand rule)
-    dip_direction = (selected_nodal_plane.strike + 90) % 360
-
-    length, width = magnitude_scaling.magnitude_to_length_width(
-        scaling_relation, magnitude, selected_nodal_plane.rake
-    )
-
-    # Create source based on source_type parameter
-    if source_type == SourceType.POINT_SOURCE:
-        source_geometry = sources.Point.from_lat_lon_depth(
-            point_coordinates=centroid * [1, 1, 1000],  # Convert km to metres
-            length_m=length * 1000,  # convert km to metres
-            width_m=width * 1000,  # convert km to metres
-            strike=selected_nodal_plane.strike,
-            dip=selected_nodal_plane.dip,
-            dip_dir=dip_direction,
-            crs=crs,
-        )
-
-    else:
-        plane = sources.Plane.from_centroid_strike_dip(
-            centroid,
-            selected_nodal_plane.dip,
-            length,
-            width,
-            strike=selected_nodal_plane.strike,
-            crs=crs,
-        )
-
-        if plane.bounds[:, 2].min() < 0:
-            warnings.warn(
-                f"Scaling relationship produced a plane with negative depth ({plane.bounds[:, 2].min() / 1000:.2f}km)."
-                " Shifting the plane down to correct."
-            )
-            plane.bounds[:, 2] -= plane.bounds[:, 2].min()
-
-        source_geometry = sources.Fault([plane])
-
+    hypocentre = None
+    hypocentre_lat_lon = None
     if lat_hypo is not None and lon_hypo is not None:
-        if source_type == SourceType.POINT_SOURCE:
-            # For point sources, hypocentre is always at the center (0.5, 0.5)
-            hypocentre = np.array([0.5, 0.5])
-        else:
-            # For plane sources, convert lat/lon to fault coordinates
-            hypocentre = plane.wgs_depth_coordinates_to_fault_coordinates(
-                np.array([lat_hypo, lon_hypo])
-            )
+        hypocentre_lat_lon = np.array([lat_hypo, lon_hypo])
     elif shypo is not None and dhypo is not None:
         hypocentre = np.array([shypo, dhypo])
     elif hypocentre_strategy == SamplingStrategy.AVERAGE:
@@ -543,46 +472,20 @@ def gcmt_to_realisation(
                 distributions.truncated_weibull(1),
             ]
         )
-    else:
-        hypocentre = np.array([1 / 2, 1 / 2])
 
-    source_config = SourceConfig(source_geometries={event_id: source_geometry}, crs=crs)
-    realisation_crs.check_sources(crs, source_config.source_geometries.values())
-    # A subduction source's own defaults, in the sections they change.
-    source_sections = realisations.source_sections(
-        defaults_version,
-        {
-            event_id: defaults.source_overrides(
-                defaults_version, tectonic_type.value, solution.centroid_depth
-            )
-        },
-    )
-    magnitudes = Magnitudes(magnitudes={event_id: magnitude})
-    rakes = Rakes(rakes={event_id: float(selected_nodal_plane.rake)})
-    rupture_config = RupturePropagationConfig(
-        rupture_causality_tree={event_id: None},
-        jump_points={},
-        hypocentre=hypocentre,
-    )
-    metadata = RealisationMetadata(
+    single_source.write_single_source_realisation(
+        realisation_ffp,
         name=event_id,
-        version="1",
-        defaults_version=defaults_version,
         tag=catalogue,
         region=region,
+        defaults_version=defaults_version,
+        crs=crs,
+        centroid=centroid,
+        magnitude=magnitude,
+        nodal_plane=selected_nodal_plane,
+        tectonic_type=tectonic_type,
+        scaling_relation=scaling_relation,
+        point_source=source_type == SourceType.POINT_SOURCE,
+        hypocentre=hypocentre,
+        hypocentre_lat_lon=hypocentre_lat_lon,
     )
-
-    realisation_ffp.parent.mkdir(parents=True, exist_ok=True)
-
-    for config in [
-        metadata,
-        source_config,
-        rupture_config,
-        magnitudes,
-        rakes,
-        empirical_parameters,
-        *source_sections,
-    ]:
-        config.write_to_realisation(realisation_ffp)
-
-    realisations.append_log_entry(realisation_ffp)

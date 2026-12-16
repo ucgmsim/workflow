@@ -66,6 +66,7 @@ To find the documentation for a given stage, find the module that runs this stag
 | Stage                         | Module                                                |
 |:------------------------------|:------------------------------------------------------|
 | NSHM to Realisation           | `workflow.scripts.nshm2022_to_realisation`            |
+| NSHM DS to Realisation        | `workflow.scripts.nshm2022_ds_to_realisation`         |
 | SRF Generation                | `workflow.scripts.realisation_to_srf`                 |
 | Rupture Generation (successor)| `workflow.scripts.generate_rupture`                   |
 | Domain Generation             | `workflow.scripts.generate_velocity_model_parameters` |

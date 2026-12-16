@@ -77,6 +77,7 @@ per_rule_ignores = { DEP002 = ["duckdb"] }
 
 [project.scripts]
 nshm2022-to-realisation = "workflow.scripts.nshm2022_to_realisation:app"
+nshm2022-ds-to-realisation = "workflow.scripts.nshm2022_ds_to_realisation:app"
 gcmt-to-realisation = "workflow.scripts.gcmt_to_realisation:app"
 realisation-to-srf = "workflow.scripts.realisation_to_srf:app"
 generate-rupture = "workflow.scripts.generate_rupture:app"
