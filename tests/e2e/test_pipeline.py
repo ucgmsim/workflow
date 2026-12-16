@@ -349,13 +349,8 @@ def test_im_calc(realisation: Path, work: Path) -> None:
     pads them onto the simulated period axis), but not everywhere.
     """
     require(work / "realisation.bb")
-    ko_matrices = work / "ko_matrices"
-    ko_matrices.mkdir()
     output = work / "intensity_measures.h5"
-    run(
-        "im-calc", realisation, work / "realisation.bb", output,
-        "--ko-directory", ko_matrices,
-    )  # fmt: skip
+    run("im-calc", realisation, work / "realisation.bb", output)
 
     intensity_measures = xr.open_datatree(output)
     found_stations: set[str] = set()

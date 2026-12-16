@@ -43,7 +43,7 @@ import xarray as xr
 
 import gm_models
 import region_geo
-from IM import ims, konno_ohmachi
+from IM import ims
 from IM.ims import IM
 from qcore import cli
 from source_modelling.sources import IsSource, Point
@@ -677,7 +677,9 @@ def calculate_empirical(
 
 
 def _im_function_map(
-    dt: float, psa_periods: npt.NDArray[np.float64]
+    dt: float,
+    psa_periods: npt.NDArray[np.float64],
+    fas_frequencies: npt.NDArray[np.float64],
 ) -> dict[IM, Callable[[xr.DataArray], xr.Dataset]]:
     """Map intensity measures to their calculation functions."""
     return {
@@ -695,6 +697,11 @@ def _im_function_map(
             ims.pseudo_spectral_acceleration,
             periods=psa_periods,
             dt=dt,
+        ),
+        IM.FAS: functools.partial(
+            ims.fourier_amplitude_spectra,
+            dt=dt,
+            freqs=fas_frequencies,
         ),
     }
 
@@ -746,9 +753,6 @@ def calculate_intensity_measures(
     ],
     output_path: Annotated[Path, typer.Argument(dir_okay=False, writable=True)],
     simulated_stations: Annotated[bool, typer.Option()] = True,
-    ko_directory: Annotated[
-        Path | None, typer.Option(exists=True, file_okay=False)
-    ] = None,
     override_ims: Annotated[list[IM] | None, typer.Option("-i", "--im")] = None,
     empirical: Annotated[bool, typer.Option()] = True,
 ) -> None:
@@ -765,8 +769,6 @@ def calculate_intensity_measures(
         Output directory for IM calc summary statistics.
     simulated_stations : bool, default True
         If passed, calculate for simulated stations.
-    ko_directory : Path
-        Directory containing the KO matrix files for FAS calculation. Not required for other IMs.
     override_ims : list of str
         Intensity measures to calculate. If not set, reads from the realisation file.
     empirical : bool, default True
@@ -810,23 +812,10 @@ def calculate_intensity_measures(
 
     nyquist_frequency = 1 / (2 * dt)
 
-    im_function_map = _im_function_map(dt, psa_periods)
+    fas_frequencies = intensity_measure_parameters.fas_frequencies
+    fas_frequencies = fas_frequencies[fas_frequencies <= nyquist_frequency]
 
-    # Built separately from _im_function_map so the ko_directory check narrows
-    # away None: FAS is the only measure that needs it.
-    if IM.FAS in intensity_measures:
-        if ko_directory is None:
-            raise ValueError(
-                "FAS calculation requires KO directory. Please provide a valid KO directory."
-            )
-        konno_ohmachi.set_scratch_directory(ko_directory)
-        im_function_map[IM.FAS] = functools.partial(
-            ims.fourier_amplitude_spectra,
-            dt=dt,
-            freqs=intensity_measure_parameters.fas_frequencies[
-                intensity_measure_parameters.fas_frequencies <= nyquist_frequency
-            ],
-        )
+    im_function_map = _im_function_map(dt, psa_periods, fas_frequencies)
 
     hypocentre = locate_hypocentre(source_geometries, rup_prop_config)
     distances = calculate_distances(source_geometries, hypocentre, broadband)
