@@ -14,13 +14,14 @@ from workflow.distances import Distances
 from workflow.scripts import im_calc
 
 
-def test_im_function_map_covers_every_im_except_fas_and_mmi() -> None:
-    # FAS is added separately by the caller because it additionally requires
-    # a KO matrix directory, and MMI is derived from the PGV result rather
-    # than from the waveform, so both are expected to be absent here.
-    function_map = im_calc._im_function_map(dt=0.01, psa_periods=np.array([1.0]))
+def test_im_function_map_covers_every_im_except_mmi() -> None:
+    # MMI is derived from the PGV result rather than from the waveform, so it
+    # is expected to be absent here.
+    function_map = im_calc._im_function_map(
+        dt=0.01, psa_periods=np.array([1.0]), fas_frequencies=np.array([1.0])
+    )
 
-    assert set(function_map) == set(IM) - {IM.FAS, IM.MMI}
+    assert set(function_map) == set(IM) - {IM.MMI}
 
 
 def test_every_im_has_units_and_a_description() -> None:
@@ -29,7 +30,9 @@ def test_every_im_has_units_and_a_description() -> None:
 
 
 def test_cav5_uses_a_5_cm_per_s_squared_threshold() -> None:
-    function_map = im_calc._im_function_map(dt=0.01, psa_periods=np.array([1.0]))
+    function_map = im_calc._im_function_map(
+        dt=0.01, psa_periods=np.array([1.0]), fas_frequencies=np.array([1.0])
+    )
 
     cav5_function = function_map[IM.CAV5]
     assert isinstance(cav5_function, functools.partial)
@@ -150,7 +153,9 @@ def test_mmi_reuses_a_single_pgv_calculation(requested: list[IM]) -> None:
         np.random.default_rng(0).normal(scale=0.1, size=(3, 2, 500)),
         dims=("component", "station", "time"),
     ).chunk({"station": 1})
-    function_map = im_calc._im_function_map(dt=0.01, psa_periods=np.array([1.0]))
+    function_map = im_calc._im_function_map(
+        dt=0.01, psa_periods=np.array([1.0]), fas_frequencies=np.array([1.0])
+    )
     pgv_calls = 0
     pgv_function = function_map[IM.PGV]
 
