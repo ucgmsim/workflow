@@ -1770,7 +1770,7 @@ wheels = [
 
 [[package]]
 name = "nshmdb"
-version = "2026.12.2"
+version = "2026.12.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
@@ -1780,9 +1780,9 @@ dependencies = [
     { name = "source-modelling" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6b/c7/c7a6fad146dee8ac2ebf6c8e89d53b6ad9d2a855f32efc9bc1bcc4839f10/nshmdb-2026.12.2.tar.gz", hash = "sha256:867726d0150b3c2ed75bd64ca04cb351bc93576d78ae324adda59405df756e14", size = 132476, upload-time = "2026-12-15T20:07:51.487Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/21/a3/71ca57baad8c68a8b0618186924504c56db0b1933b3c6749522164f50448/nshmdb-2026.12.3.tar.gz", hash = "sha256:f9b60b47626d81001f0257f9a51c31d0443bc8749c9e7fbcc2b518261052a069", size = 138797, upload-time = "2026-12-16T20:10:23.883Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/ef/aa7bdd67654ecfb7d7ba7adbb6604de4cca8d3aee60f5d7652a398e44f7f/nshmdb-2026.12.2-py3-none-any.whl", hash = "sha256:07f4c3cb648108dec00d441f0ec1e02ff6b2c98f1871404c474738ad601840d5", size = 24961, upload-time = "2026-12-15T20:07:50.474Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/77/fb1c74a453b87b6e82667c3d3cdc6893d505651c76550e6684b0958d90c8/nshmdb-2026.12.3-py3-none-any.whl", hash = "sha256:5730c75ead18b0ede244f457b6c47c328e5fdb8fe15fa2e0ab3d26596c0f898a", size = 27916, upload-time = "2026-12-16T20:10:22.906Z" },
 ]
 
 [[package]]
@@ -3461,7 +3461,7 @@ requires-dist = [
     { name = "hypothesis", extras = ["numpy"], marker = "extra == 'test'", specifier = ">=6.0.0" },
     { name = "im-calculation", specifier = ">=2026.11.2" },
     { name = "npdlint", marker = "extra == 'dev'" },
-    { name = "nshmdb", specifier = ">=2026.12.2" },
+    { name = "nshmdb", specifier = ">=2026.12.3" },
     { name = "numpy" },
     { name = "nzcvm", specifier = ">=2026.12.4" },
     { name = "pandas", extras = ["hdf5", "parquet"] },
