@@ -8,8 +8,8 @@ Construct a realisation from a rupture in the [NSHM 2022](https://nshm.gns.cri.n
 Inputs
 ------
 
-1. A copy of the [NSHM 2022 database](https://github.com/ucgmsim/NSHM2022DB/releases/tag/v2026.12.1) (`nshmdb.zip` from release v2026.12.1 or later, unzipped), in the schema that `nshmdb.read` reads. Databases built by nshmdb 2026.10.2 or earlier have the old schema and do not load.
-2. A rupture id to simulate. You can find a rupture id from the [rupture explorer](https://nshm.gns.cri.nz/RuptureMap). Alternatively, you can use the visualisation tools to find one.
+1. A copy of the [NSHM 2022 database](https://github.com/ucgmsim/NSHM2022DB/releases/tag/v2026.12.3) (`nshmdb.zip` from release v2026.12.3 or later, unzipped). The database must have the schema version that the installed `nshmdb` reads. A database from an earlier release does not load.
+2. The `fault_rupture_id` of the rupture to simulate. It is `component_id * 1000000 + Rupture Index`, where the component ids are crustal 1, hikurangi 2 and puysegur 3. For example, the crustal rupture with Rupture Index 71072 in the [rupture explorer](https://nshm.gns.cri.nz/RuptureMap) has `fault_rupture_id` 1071072. Alternatively, you can use the visualisation tools to find one.
 3. The version of the [scientific defaults](https://github.com/ucgmsim/workflow/blob/pegasus/workflow/default_parameters/README.md#L1) to use. If you don't know what version to use, choose the latest version. Versions are specified as `YY.M.D.R`, where `R` is the resolution of the simulation (1 = 100m). For example `24.2.2.1`. The special `develop` version is for testing workflow iterations and not to be used for accurate scientific simulation.
 
 Outputs
@@ -27,7 +27,7 @@ Can be run in the cybershake container. Can also be run from your own computer u
 
 Usage
 -----
-`nshm2022-to-realisation [OPTIONS] NSHM_DB_FILE RUPTURE_ID REALISATION_FFP DEFAULTS_VERSION`
+`nshm2022-to-realisation [OPTIONS] NSHM_DB_FILE FAULT_RUPTURE_ID REALISATION_FFP DEFAULTS_VERSION`
 
 For More Help
 -------------
@@ -44,7 +44,7 @@ import numpy.typing as npt
 import typer
 from scipy.cluster.hierarchy import DisjointSet
 
-from nshmdb.read import NSHMDB, Component, FaultSection
+from nshmdb.read import NSHMDB, FaultSection
 from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import magnitude_scaling, moment, rupture_propagation, sources
@@ -252,7 +252,7 @@ def find_fault_and_hypocentre(
 @log_call()
 def generate_realisation(
     nshmdb_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
-    rupture_id: Annotated[int, typer.Argument()],
+    fault_rupture_id: Annotated[int, typer.Argument()],
     realisation_ffp: Annotated[
         Path,
         typer.Argument(writable=True),
@@ -261,7 +261,6 @@ def generate_realisation(
         DefaultsVersion,
         typer.Argument(),
     ],
-    component: Annotated[Component, typer.Option()] = Component.crustal,
     initial_fault: Annotated[
         str | None,
         typer.Option(),
@@ -321,17 +320,15 @@ def generate_realisation(
     ----------
     nshmdb_path : Path
         Path to NSHMDB.
-    rupture_id : int
-        The ID of the rupture to generate the realisation stub for (find this using the NSHM Rupture Explorer).
+    fault_rupture_id : int
+        The NSHMDB ``fault_rupture_id`` of the rupture to generate the
+        realisation stub for. It is ``component_id * 1000000`` plus the
+        Rupture Index from the NSHM Rupture Explorer, so it is unique across
+        components.
     realisation_ffp : Path
         Location to write out the realisation.
     defaults_version : DefaultsVersion
         Scientific default parameters version to use.
-    component : Component, optional
-        The NSHM component rupture_id belongs to. Defaults to crustal.
-        The slab component has only point sources, so it has no ruptures.
-        rupture_id is an NSHM id, unique only within one component, not
-        a database primary key.
     initial_fault : str, optional
         The name of the fault to use as the initial fault for rupture
         propagation. If not specified, the initial fault will be drawn
@@ -380,7 +377,7 @@ def generate_realisation(
         raise typer.Exit(code=1)
 
     metadata = RealisationMetadata(
-        name=f"Rupture {rupture_id}",
+        name=f"Rupture {fault_rupture_id}",
         version="1",
         tag="nshm",
         defaults_version=defaults_version,
@@ -395,9 +392,11 @@ def generate_realisation(
     )
     with NSHMDB(nshmdb_path) as db:
         try:
-            rupture = db.rupture(component, rupture_id)
+            rupture = db.rupture(fault_rupture_id)
         except KeyError:
-            print(f"No {component} rupture with NSHM ID {rupture_id} in {nshmdb_path}.")
+            print(
+                f"No rupture with fault_rupture_id {fault_rupture_id} in {nshmdb_path}."
+            )
             raise typer.Exit(code=1) from None
         rupture_faults = rupture.faults
 

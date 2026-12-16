@@ -11,6 +11,7 @@ import pytest
 import typer
 from pyproj import Geod
 
+from nshmdb import constants as nshmdb_constants
 from nshmdb.read import FaultSection
 from source_modelling.sources import Fault, Plane
 from workflow import crs as realisation_crs
@@ -127,80 +128,67 @@ def test_find_hypocentre_not_on_any_fault() -> None:
 
 # A small NSHM database in the schema that nshmdb.read reads. Fault "Alpha" has
 # three fault sections in a line, fault "Beta" one, 2 km east of Alpha's end.
+# The ids follow the nshmdb scheme: component_id * 1000000 + the NSHM number.
+# The script reads no rates, so the database has no branches and no rates.
+_CRUSTAL = 1_000_000
+_FAULTS = {"Alpha": 10, "Beta": 11}  # name: nshm_parent_id
 _SECTIONS = [
-    # (nshm_id, fault, name, trace (lon, lat), rake)
+    # (nshm_fault_id, fault, name, trace (lon, lat), rake)
     (0, "Alpha", "Alpha 0", [[172.0, -43.5], [172.05, -43.45]], 170.0),
     (1, "Alpha", "Alpha 1", [[172.05, -43.45], [172.1, -43.4]], -170.0),
     (2, "Alpha", "Alpha 2", [[172.1, -43.4], [172.15, -43.35]], 180.0),
     (3, "Beta", "Beta 0", [[172.175, -43.35], [172.225, -43.3]], 90.0),
 ]
 _RUPTURES = {
-    # nshm_id: (sections in rupture order, rate in each of two branches)
-    7: ([0, 1, 2, 3], (1e-3, 3e-3)),
-    8: ([0, 2], (2e-3, 0.0)),  # skips Alpha 1
-    9: ([3], (5e-4, 5e-4)),
+    # nshm_rupture_index: nshm_fault_ids in rupture order
+    7: [0, 1, 2, 3],
+    8: [0, 2],  # skips Alpha 1
+    9: [3],
 }
-_WEIGHTS = (0.25, 0.75)
 
 
 @pytest.fixture
 def nshm_db(tmp_path: Path) -> Path:
-    """Write a crustal NSHM database with two branches."""
+    """Write a crustal NSHM database with fault sections and ruptures."""
     db_path = tmp_path / "nshmdb.db"
     schema = (importlib.resources.files("nshmdb.schema") / "schema.sql").read_text()
     with closing(sqlite3.connect(db_path)) as db, db:
         db.executescript(schema)
         db.execute(
-            "INSERT INTO component VALUES (1, 'crustal', 'Active Shallow Crust', 'rs')"
+            "INSERT INTO metadata VALUES ('schema_version', ?)",
+            (str(nshmdb_constants.SCHEMA_VERSION),),
         )
-        db.execute("INSERT INTO point_source_rate_set VALUES (1, 1, 'nrml')")
-        for branch_id, weight in enumerate(_WEIGHTS, start=1):
-            db.execute(
-                "INSERT INTO fault_rate_set VALUES (?, 1, ?)",
-                (branch_id, f"inv{branch_id}"),
-            )
-            db.execute(
-                "INSERT INTO branch (branch_id, component_id, weight, fault_rate_set_id,"
-                " point_source_rate_set_id, nshm_tag) VALUES (?, 1, ?, ?, 1, ?)",
-                (branch_id, weight, branch_id, f"tag{branch_id}"),
-            )
-        db.executemany(
-            "INSERT INTO fault VALUES (?, 1, ?, ?)", [(1, 10, "Alpha"), (2, 11, "Beta")]
+        db.execute(
+            "INSERT INTO component VALUES (1, 'crustal', 'Active Shallow Crust')"
         )
         db.executemany(
-            "INSERT INTO fault_section VALUES (?, ?, ?, ?, ?, 60.0, 115.0, ?, 0.0, 15.0, 0.0, 1.0)",
+            "INSERT INTO fault VALUES (?, 1, ?, ?)",
+            [(_CRUSTAL + parent, parent, name) for name, parent in _FAULTS.items()],
+        )
+        db.executemany(
+            "INSERT INTO fault_section VALUES (?, ?, ?, ?, ?, 60.0, 115.0, ?, 0.0, 15.0)",
             [
                 (
-                    nshm_id + 1,
-                    1 if fault == "Alpha" else 2,
-                    nshm_id,
+                    _CRUSTAL + nshm_fault_id,
+                    _CRUSTAL + _FAULTS[fault],
+                    nshm_fault_id,
                     name,
                     json.dumps(trace),
                     rake,
                 )
-                for nshm_id, fault, name, trace, rake in _SECTIONS
+                for nshm_fault_id, fault, name, trace, rake in _SECTIONS
             ],
         )
-        for rupture_id, (nshm_id, (sections, rates)) in enumerate(
-            _RUPTURES.items(), start=1
-        ):
+        for index, sections in _RUPTURES.items():
             db.execute(
-                "INSERT INTO rupture VALUES (?, 1, ?, 7.0, 180.0, 100.0, 20.0)",
-                (rupture_id, nshm_id),
+                "INSERT INTO fault_rupture VALUES (?, 1, ?, 7.0, 180.0, 100.0, 20.0)",
+                (_CRUSTAL + index, index),
             )
             db.executemany(
-                "INSERT INTO rupture_section VALUES (?, ?, ?)",
+                "INSERT INTO fault_rupture_section VALUES (?, ?, ?)",
                 [
-                    (rupture_id, position, section + 1)
+                    (_CRUSTAL + index, position, _CRUSTAL + section)
                     for position, section in enumerate(sections)
-                ],
-            )
-            db.executemany(
-                "INSERT INTO rupture_rate VALUES (?, ?, ?)",
-                [
-                    (branch_id, rupture_id, rate)
-                    for branch_id, rate in enumerate(rates, start=1)
-                    if rate > 0
                 ],
             )
     return db_path
@@ -208,7 +196,16 @@ def nshm_db(tmp_path: Path) -> Path:
 
 def _section(fault_name: str, name: str, rake: float = 90.0) -> FaultSection:
     return FaultSection(
-        0, fault_name, name, np.zeros((2, 2)), 60.0, 90.0, rake, 0.0, 10.0
+        fault_section_id=0,
+        nshm_fault_id=0,
+        fault_name=fault_name,
+        name=name,
+        trace=np.zeros((2, 2)),
+        dip=60.0,
+        dip_direction=90.0,
+        rake=rake,
+        upper_depth=0.0,
+        lower_depth=10.0,
     )
 
 
@@ -246,7 +243,7 @@ def test_generate_realisation_from_database(nshm_db: Path, tmp_path: Path) -> No
     """A rupture from the database becomes a realisation in EPSG:2193."""
     realisation_ffp = tmp_path / "realisation.json"
     nshm2022_to_realisation.generate_realisation(
-        nshm_db, 7, realisation_ffp, defaults.DefaultsVersion.v26_7_1Hz
+        nshm_db, _CRUSTAL + 7, realisation_ffp, defaults.DefaultsVersion.v26_7_1Hz
     )
 
     source_config = SourceConfig.read_from_realisation(realisation_ffp)
@@ -288,7 +285,7 @@ def test_generate_realisation_with_skipped_sections(
     realisation_ffp = tmp_path / "realisation.json"
     nshm2022_to_realisation.generate_realisation(
         nshm_db,
-        8,
+        _CRUSTAL + 8,
         realisation_ffp,
         defaults.DefaultsVersion.v26_7_1Hz,
         initial_fault="Alpha (1)",
@@ -303,7 +300,7 @@ def test_generate_realisation_missing_rupture(nshm_db: Path, tmp_path: Path) -> 
     with pytest.raises(typer.Exit):
         nshm2022_to_realisation.generate_realisation(
             nshm_db,
-            1234,
+            _CRUSTAL + 1234,
             tmp_path / "realisation.json",
             defaults.DefaultsVersion.v26_7_1Hz,
         )
@@ -316,7 +313,7 @@ def test_generate_realisation_unknown_initial_fault(
     with pytest.raises(typer.Exit):
         nshm2022_to_realisation.generate_realisation(
             nshm_db,
-            9,
+            _CRUSTAL + 9,
             tmp_path / "realisation.json",
             defaults.DefaultsVersion.v26_7_1Hz,
             initial_fault="Alpha",
