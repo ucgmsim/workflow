@@ -43,6 +43,7 @@ from nshmdb.read import NSHMDB
 from qcore import cli
 from source_modelling import focal_mechanism
 from source_modelling.community_fault_model import NodalPlane
+from source_modelling.moment import BoldM
 from workflow import crs as realisation_crs
 from workflow import single_source
 from workflow.defaults import DefaultsVersion
@@ -101,7 +102,7 @@ def nshm2022_ds_to_realisation(
         defaults_version=defaults_version,
         crs=realisation_crs.DEFAULT_CRS,
         centroid=np.array([rupture.lat, rupture.lon, rupture.hypocentre_depth]),
-        magnitude=rupture.magnitude,
+        magnitude=BoldM(rupture.magnitude),
         nodal_plane=NodalPlane(rupture.strike, rupture.dip, rupture.rake),
         tectonic_type=TECTONIC_TYPES[rupture.component],
     )

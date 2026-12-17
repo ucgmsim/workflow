@@ -9,6 +9,7 @@ import pyproj
 from gm_models.constants import TectType
 from source_modelling import focal_mechanism, magnitude_scaling, sources
 from source_modelling.community_fault_model import NodalPlane
+from source_modelling.moment import BoldM
 from workflow import crs as realisation_crs
 from workflow import defaults, realisations
 from workflow.defaults import DefaultsVersion
@@ -45,7 +46,7 @@ def write_single_source_realisation(
     defaults_version: DefaultsVersion,
     crs: pyproj.CRS,
     centroid: np.ndarray,
-    magnitude: float,
+    magnitude: BoldM,
     nodal_plane: NodalPlane,
     tectonic_type: focal_mechanism.TectonicType,
     scaling_relation: magnitude_scaling.ScalingRelation | None = None,
@@ -74,7 +75,7 @@ def write_single_source_realisation(
         The projected CRS of the realisation.
     centroid : np.ndarray
         The centroid as (lat, lon, depth in km).
-    magnitude : float
+    magnitude : BoldM
         The moment magnitude.
     nodal_plane : NodalPlane
         The strike, dip and rake of the source.

@@ -10,7 +10,8 @@ import typer
 
 from gm_models.constants import TectType
 from nshmdb import constants as nshmdb_constants
-from source_modelling import focal_mechanism, magnitude_scaling
+from source_modelling import focal_mechanism, magnitude_scaling, sources
+from source_modelling.moment import BoldM
 from workflow import defaults
 from workflow.realisations import (
     EmpiricalParameters,
@@ -156,13 +157,14 @@ def test_realisation_per_tectonic_type(
     (fault,) = SourceConfig.read_from_realisation(
         realisation_ffp
     ).source_geometries.values()
+    assert isinstance(fault, sources.Fault)
     (plane,) = fault.planes
     assert plane.centroid == pytest.approx([lat, lon, depth * 1000], abs=1e-3)
     assert plane.strike == pytest.approx(strike, abs=0.5)
     assert plane.dip == pytest.approx(dip, abs=0.5)
     length, _ = magnitude_scaling.magnitude_to_length_width(
         nshm2022_ds_to_realisation.single_source.SCALING_RELATIONS[tectonic_type],
-        magnitude,
+        BoldM(magnitude),
         rake,
     )
     assert plane.length == pytest.approx(length, rel=1e-3)
@@ -191,6 +193,7 @@ def test_slab_source_east_of_180(nshm_db: Path, tmp_path: Path) -> None:
     (fault,) = SourceConfig.read_from_realisation(
         realisation_ffp
     ).source_geometries.values()
+    assert isinstance(fault, sources.Fault)
     lat, lon, depth = fault.planes[0].centroid
     assert (lat, depth) == pytest.approx((-38.0, 80_000), abs=1e-3)
     assert (lon - -179.9 + 180) % 360 - 180 == pytest.approx(0, abs=1e-6)
