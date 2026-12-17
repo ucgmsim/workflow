@@ -1,58 +1,30 @@
-#!/usr/bin/env python3
-"""NSHM To Realisation.
-
-Description
------------
-Construct a realisation from a rupture in the [NSHM 2022](https://nshm.gns.cri.nz/RuptureMap).
-
-Inputs
-------
-
-1. A copy of the [NSHM 2022 database](https://github.com/ucgmsim/NSHM2022DB/releases/tag/v2026.12.3) (`nshmdb.zip` from release v2026.12.3 or later, unzipped). The database must have the schema version that the installed `nshmdb` reads. A database from an earlier release does not load.
-2. The `fault_rupture_id` of the rupture to simulate. It is `component_id * 1000000 + Rupture Index`, where the component ids are crustal 1, hikurangi 2 and puysegur 3. For example, the crustal rupture with Rupture Index 71072 in the [rupture explorer](https://nshm.gns.cri.nz/RuptureMap) has `fault_rupture_id` 1071072. Alternatively, you can use the visualisation tools to find one.
-3. The version of the [scientific defaults](https://github.com/ucgmsim/workflow/blob/pegasus/workflow/default_parameters/README.md#L1) to use. If you don't know what version to use, choose the latest version. Versions are specified as `YY.M.D.R`, where `R` is the resolution of the simulation (1 = 100m). For example `24.2.2.1`. The special `develop` version is for testing workflow iterations and not to be used for accurate scientific simulation.
-
-Outputs
--------
-A realisation file in EPSG:2193 (NZTM2000), the CRS of the NSHM 2022, containing:
-
-1. The definition of all the faults in the the rupture,
-2. A rupture propagation plan (i.e. how the rupture jumps between faults, and where),
-3. The estimated rupture magnitude and apportionment to the involved faults.
-4. The definition of the rakes.
-
-Environment
------------
-Can be run in the cybershake container. Can also be run from your own computer using the `nshm2022-to-realisation` command which is installed after running `pip install ucgmsim-workflow@git+https://github.com/ucgmsim/workflow`.
-
-Usage
------
-`nshm2022-to-realisation [OPTIONS] NSHM_DB_FILE FAULT_RUPTURE_ID REALISATION_FFP DEFAULTS_VERSION`
-
-For More Help
--------------
-See the output of `nshm2022-to-realisation --help`.
-"""
+"""Realisations from NSHM 2022 fault ruptures and distributed seismicity ruptures."""
 
 import random
+import warnings
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
 
 import numpy as np
 import numpy.typing as npt
-import typer
 from scipy.cluster.hierarchy import DisjointSet
 
 from nshmdb.read import NSHMDB, FaultSection
-from qcore import cli
 from qcore.uncertainties import distributions
-from source_modelling import magnitude_scaling, moment, rupture_propagation, sources
+from source_modelling import (
+    focal_mechanism,
+    magnitude_scaling,
+    moment,
+    rupture_propagation,
+    sources,
+)
+from source_modelling.community_fault_model import NodalPlane
+from source_modelling.moment import BoldM
 from source_modelling.sources import Fault
 from workflow import crs as realisation_crs
 from workflow import realisations
 from workflow.defaults import DefaultsVersion
-from workflow.log_utils import log_call
+from workflow.realisation_gen import common
 from workflow.realisations import (
     Magnitudes,
     Rakes,
@@ -62,8 +34,6 @@ from workflow.realisations import (
     SourceConfig,
     SRFConfig,
 )
-
-app = typer.Typer()
 
 
 class SamplingStrategy(StrEnum):
@@ -248,78 +218,42 @@ def find_fault_and_hypocentre(
     raise ValueError("Hypocentre not on any fault.")
 
 
-@cli.from_docstring(app)
-@log_call()
-def generate_realisation(
-    nshmdb_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
-    fault_rupture_id: Annotated[int, typer.Argument()],
-    realisation_ffp: Annotated[
-        Path,
-        typer.Argument(writable=True),
-    ],
-    defaults_version: Annotated[
-        DefaultsVersion,
-        typer.Argument(),
-    ],
-    initial_fault: Annotated[
-        str | None,
-        typer.Option(),
-    ] = None,
-    strategy: Annotated[
-        SamplingStrategy,
-        typer.Option(),
-    ] = SamplingStrategy.random,
-    magnitude_strategy: Annotated[
-        SamplingStrategy, typer.Option()
-    ] = SamplingStrategy.random,
-    jump_cutoff: Annotated[
-        float,
-        typer.Option(min=0),
-    ] = 15,
-    shypo: Annotated[
-        float | None,
-        typer.Option(
-            min=0,
-            max=1,
-        ),
-    ] = None,
-    dhypo: Annotated[
-        float | None,
-        typer.Option(
-            min=0,
-            max=1,
-        ),
-    ] = None,
-    lat_hypo: Annotated[
-        float | None,
-        typer.Option(
-            min=-90,
-            max=90,
-        ),
-    ] = None,
-    lon_hypo: Annotated[
-        float | None,
-        typer.Option(
-            min=-180,
-            max=180,
-        ),
-    ] = None,
-    separation_distance: Annotated[float, typer.Option()] = 5.0,
-    dip_delta: Annotated[float, typer.Option()] = 30.0,
-    min_connected_depth: Annotated[float, typer.Option()] = 5.0,
-) -> None:
-    """Generate realisation stub files from ruptures in the NSHM 2022 database.
+DS_TECTONIC_TYPES = {
+    "crustal": focal_mechanism.TectonicType.CRUSTAL,
+    "hikurangi": focal_mechanism.TectonicType.INTERFACE,
+    "puysegur": focal_mechanism.TectonicType.INTERFACE,
+    "slab": focal_mechanism.TectonicType.SLAB,
+}
+"""The tectonic type of each NSHM DS component."""
 
-    This function initializes a connection to the NSHM database, retrieves
-    the faults and fault information for the given rupture ID, estimates the
-    most likely rupture propagation, and creates configurations and metadata
-    for the realisation. The resulting realisation is then written to the
-    specified file path.
+
+def write_fault_rupture_realisation(
+    db: NSHMDB,
+    fault_rupture_id: int,
+    realisation_ffp: Path,
+    defaults_version: DefaultsVersion,
+    initial_fault: str | None = None,
+    strategy: SamplingStrategy = SamplingStrategy.random,
+    magnitude_strategy: SamplingStrategy = SamplingStrategy.random,
+    jump_cutoff: float = 15,
+    shypo: float | None = None,
+    dhypo: float | None = None,
+    lat_hypo: float | None = None,
+    lon_hypo: float | None = None,
+    separation_distance: float = 5.0,
+    dip_delta: float = 30.0,
+    min_connected_depth: float = 5.0,
+) -> None:
+    """Write a realisation stub from a fault rupture in the NSHM 2022 database.
+
+    Retrieves the faults and fault information for the given rupture ID,
+    estimates the most likely rupture propagation, and writes the
+    configurations and metadata for the realisation to the given path.
 
     Parameters
     ----------
-    nshmdb_path : Path
-        Path to NSHMDB.
+    db : NSHMDB
+        An open NSHM 2022 database.
     fault_rupture_id : int
         The NSHMDB ``fault_rupture_id`` of the rupture to generate the
         realisation stub for. It is ``component_id * 1000000`` plus the
@@ -352,13 +286,13 @@ def generate_realisation(
         lon_hypo, where it is required to place the hypocentre on a vertical
         fault (and ignored on dipping faults).
     lat_hypo : float, optional
-        The initial hypocentre latitude (degrees). Will cause an error
-        if latitude and longitude are both not supplied, or specify a
-        point not on the rupture geometry. Incompatible with shypo and initial fault.
+        The initial hypocentre latitude (degrees). Must be given with
+        lon_hypo, and must be on the rupture geometry. Incompatible with
+        shypo and initial fault.
     lon_hypo : float, optional
-        The initial hypocentre longitude (degrees). Will cause an error
-        if latitude and longitude are both not supplied, or specify a
-        point not on the rupture geometry. Incompatible with shypo and initial fault.
+        The initial hypocentre longitude (degrees). Must be given with
+        lat_hypo, and must be on the rupture geometry. Incompatible with
+        shypo and initial fault.
     separation_distance : float, optional
         The maximum distance between faults to consider them connected in km.
         Defaults to 5 km.
@@ -367,14 +301,23 @@ def generate_realisation(
         Defaults to 30 degrees.
     min_connected_depth : float, optional
         The depth to measure the fault distance. Defaults to 5km.
+
+    Raises
+    ------
+    KeyError
+        If the database has no rupture with `fault_rupture_id`.
+    ValueError
+        If the hypocentre options are an invalid combination, if
+        `initial_fault` is not in the rupture, or if the hypocentre
+        coordinates are not on the rupture.
     """
     # Check a compatible combination of hypocentre parameters is supplied.
     if (lat_hypo is None) != (lon_hypo is None):
-        print("Both latitude and longitude must be supplied.")
-        raise typer.Exit(code=1)
+        raise ValueError("Both latitude and longitude must be supplied.")
     if lat_hypo is not None and (shypo is not None or initial_fault):
-        print("Latitude and longitude are incompatible with shypo and initial fault.")
-        raise typer.Exit(code=1)
+        raise ValueError(
+            "Latitude and longitude are incompatible with shypo and initial fault."
+        )
 
     metadata = RealisationMetadata(
         name=f"Rupture {fault_rupture_id}",
@@ -390,21 +333,16 @@ def generate_realisation(
     srf_config = SRFConfig.read_from_realisation_or_defaults(
         realisation_ffp, defaults_version
     )
-    with NSHMDB(nshmdb_path) as db:
-        try:
-            rupture = db.rupture(fault_rupture_id)
-        except KeyError:
-            print(
-                f"No rupture with fault_rupture_id {fault_rupture_id} in {nshmdb_path}."
-            )
-            raise typer.Exit(code=1) from None
-        rupture_faults = rupture.faults
+    try:
+        rupture = db.rupture(fault_rupture_id)
+    except KeyError:
+        raise KeyError(f"No rupture with fault_rupture_id {fault_rupture_id}") from None
+    rupture_faults = rupture.faults
 
-        if initial_fault and initial_fault not in rupture_faults:
-            print(
-                f"Initial fault '{initial_fault}' not found in rupture. Options are {', '.join(list(rupture_faults))}"
-            )
-            raise typer.Exit(code=1)
+    if initial_fault and initial_fault not in rupture_faults:
+        raise ValueError(
+            f"Initial fault '{initial_fault}' not found in rupture. Options are {', '.join(list(rupture_faults))}"
+        )
     faults = {
         fault_name: sources.simplify_fault(fault, srf_config.resolution)
         for fault_name, fault in rupture_faults.items()
@@ -473,3 +411,58 @@ def generate_realisation(
     for section in [source_config, rupture_propagation_config, magnitudes, rakes]:
         section.write_to_realisation(realisation_ffp)
     realisations.append_log_entry(realisation_ffp)
+
+
+def write_ds_rupture_realisation(
+    db: NSHMDB,
+    ds_rupture_id: int,
+    realisation_ffp: Path,
+    defaults_version: DefaultsVersion,
+) -> None:
+    """Write a realisation from a DS rupture in the NSHM 2022 database.
+
+    The plane is centred on the DS source location at the hypocentre depth,
+    and the hypocentre is at the plane centre. A plane above the surface is
+    shifted down, which moves the hypocentre. A warning reports a plane whose
+    bottom is below the lower seismogenic depth.
+
+    Parameters
+    ----------
+    db : NSHMDB
+        An open NSHM 2022 database.
+    ds_rupture_id : int
+        The NSHMDB ``ds_rupture_id`` of the DS rupture.
+    realisation_ffp : Path
+        Location to write out the realisation.
+    defaults_version : DefaultsVersion
+        Scientific default parameters version to use.
+
+    Raises
+    ------
+    KeyError
+        If the database has no DS rupture with `ds_rupture_id`.
+    """
+    try:
+        rupture = db.ds_rupture(ds_rupture_id)
+    except KeyError:
+        raise KeyError(f"No DS rupture with ds_rupture_id {ds_rupture_id}") from None
+
+    source = common.write_centroid_source_realisation(
+        realisation_ffp,
+        name=f"DS rupture {ds_rupture_id}",
+        tag="nshm-ds",
+        # The NSHM 2022 is New Zealand's, whatever the default region.
+        region="nz",
+        defaults_version=defaults_version,
+        crs=realisation_crs.DEFAULT_CRS,
+        centroid=np.array([rupture.lat, rupture.lon, rupture.hypocentre_depth]),
+        magnitude=BoldM(rupture.magnitude),
+        nodal_plane=NodalPlane(rupture.strike, rupture.dip, rupture.rake),
+        tectonic_type=DS_TECTONIC_TYPES[rupture.component],
+    )
+    bottom_km = source.bounds[:, 2].max() / 1000
+    if bottom_km > rupture.lower_seismogenic_depth:
+        warnings.warn(
+            f"The plane bottom ({bottom_km:.2f}km) is below the lower seismogenic depth"
+            f" ({rupture.lower_seismogenic_depth:.2f}km). Keeping the plane."
+        )

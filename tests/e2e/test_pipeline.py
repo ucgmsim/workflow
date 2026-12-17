@@ -149,7 +149,7 @@ def site_table(work: Path) -> Path:
 def test_tools_installed() -> None:
     """The container provides every tool the pipeline calls."""
     commands = [
-        "gcmt-to-realisation", "generate-domain", "realisation-to-srf", "check-srf",
+        "realisation-gen", "generate-domain", "realisation-to-srf", "check-srf",
         "srf-to-hdf5", "generate-stoch", "generate-station-coordinates",
         "create-nzvm-input", "nzcvm", "validate-sfile", "create-sw4-input",
         "lf-to-xarray", "hf-sim", "bb-sim", "im-calc", "create-imdb", "extract-subset",
@@ -166,7 +166,7 @@ def test_tools_installed() -> None:
 def test_gcmt_to_realisation(realisation: Path) -> None:
     """A realisation from a (local) GeoNet CMT solution."""
     run(
-        "gcmt-to-realisation", EVENT, DEFAULTS_VERSION, realisation, "finite-fault",
+        "realisation-gen", "gcmt", EVENT, DEFAULTS_VERSION, realisation, "finite-fault",
         "--solution-origin", DATA / "cmt_solutions.csv",
     )  # fmt: skip
     assert json.loads(realisation.read_text())["metadata"]["name"] == EVENT

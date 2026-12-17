@@ -1,21 +1,23 @@
-"""Tests for the nshm2022-to-realisation script."""
+"""Tests for the NSHM fault rupture realisation writer and its command."""
 
 import importlib.resources
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pytest
-import typer
 from pyproj import Geod
+from typer.testing import CliRunner, Result
 
 from nshmdb import constants as nshmdb_constants
-from nshmdb.read import FaultSection
+from nshmdb.read import NSHMDB, FaultSection
 from source_modelling.sources import Fault, Plane
 from workflow import crs as realisation_crs
 from workflow import defaults
+from workflow.realisation_gen import nshm
 from workflow.realisations import (
     Magnitudes,
     Rakes,
@@ -23,27 +25,25 @@ from workflow.realisations import (
     RupturePropagationConfig,
     SourceConfig,
 )
-from workflow.scripts import nshm2022_to_realisation
+from workflow.scripts import realisation_gen
 
 
 class _DatabaseReachedError(Exception):
     """Raised by the mocked database to stop generation once it is reached."""
 
 
-def test_creates_missing_realisation_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_creates_missing_realisation_directory(tmp_path: Path) -> None:
     """The realisation's parent directory is created before the first write."""
 
-    def stop(*_args: object, **_kwargs: object) -> None:
-        raise _DatabaseReachedError
+    class StopDatabase:
+        def rupture(self, *_args: object, **_kwargs: object) -> None:
+            raise _DatabaseReachedError
 
-    monkeypatch.setattr(nshm2022_to_realisation, "NSHMDB", stop)
     realisation_ffp = tmp_path / "new_dir" / "realisation.json"
 
     with pytest.raises(_DatabaseReachedError):
-        nshm2022_to_realisation.generate_realisation(
-            tmp_path / "db.db",
+        nshm.write_fault_rupture_realisation(
+            StopDatabase(),  # ty: ignore[invalid-argument-type]
             1,
             realisation_ffp,
             defaults.DefaultsVersion.v26_7_1Hz,
@@ -70,7 +70,7 @@ def test_find_hypocentre_on_vertical_fault_with_dhypo() -> None:
     """A lat/lon on a vertical fault is located when dhypo supplies the depth."""
     fault = _vertical_fault()
     lat, lon, _ = fault.fault_coordinates_to_wgs_depth_coordinates(np.array([0.5, 0.0]))
-    fault_name, hypocentre = nshm2022_to_realisation.find_fault_and_hypocentre(
+    fault_name, hypocentre = nshm.find_fault_and_hypocentre(
         {"vertical": fault}, lat, lon, dhypo=0.3
     )
     assert fault_name == "vertical"
@@ -82,7 +82,7 @@ def test_find_hypocentre_on_vertical_fault_without_dhypo() -> None:
     fault = _vertical_fault()
     lat, lon, _ = fault.fault_coordinates_to_wgs_depth_coordinates(np.array([0.5, 0.0]))
     with pytest.raises(ValueError, match="dhypo"):
-        nshm2022_to_realisation.find_fault_and_hypocentre({"vertical": fault}, lat, lon)
+        nshm.find_fault_and_hypocentre({"vertical": fault}, lat, lon)
 
 
 def test_find_hypocentre_skips_vertical_fault_not_containing_point() -> None:
@@ -98,7 +98,7 @@ def test_find_hypocentre_skips_vertical_fault_not_containing_point() -> None:
     lat, lon, _ = dipping.fault_coordinates_to_wgs_depth_coordinates(
         np.array([0.5, 0.0])
     )
-    fault_name, hypocentre = nshm2022_to_realisation.find_fault_and_hypocentre(
+    fault_name, hypocentre = nshm.find_fault_and_hypocentre(
         {"other": other, "dipping": dipping}, lat, lon
     )
     assert fault_name == "dipping"
@@ -109,7 +109,7 @@ def test_find_hypocentre_on_dipping_fault() -> None:
     """Dipping faults are located from lat/lon alone, as before."""
     fault = _dipping_fault()
     lat, lon, _ = fault.fault_coordinates_to_wgs_depth_coordinates(np.array([0.5, 0.0]))
-    fault_name, hypocentre = nshm2022_to_realisation.find_fault_and_hypocentre(
+    fault_name, hypocentre = nshm.find_fault_and_hypocentre(
         {"dipping": fault}, lat, lon
     )
     assert fault_name == "dipping"
@@ -119,7 +119,7 @@ def test_find_hypocentre_on_dipping_fault() -> None:
 def test_find_hypocentre_not_on_any_fault() -> None:
     """A point on no fault still reports that it is not on any fault."""
     with pytest.raises(ValueError, match="not on any fault"):
-        nshm2022_to_realisation.find_fault_and_hypocentre(
+        nshm.find_fault_and_hypocentre(
             {"vertical": _vertical_fault(), "dipping": _dipping_fault()},
             -40.0,
             170.0,
@@ -194,6 +194,13 @@ def nshm_db(tmp_path: Path) -> Path:
     return db_path
 
 
+@pytest.fixture
+def db(nshm_db: Path) -> Iterator[NSHMDB]:
+    """The open NSHM database."""
+    with NSHMDB(nshm_db) as db:
+        yield db
+
+
 def _section(fault_name: str, name: str, rake: float = 90.0) -> FaultSection:
     return FaultSection(
         fault_section_id=0,
@@ -211,9 +218,7 @@ def _section(fault_name: str, name: str, rake: float = 90.0) -> FaultSection:
 
 def test_mean_rake_wraps() -> None:
     """Rakes either side of 180 degrees average to 180, not 0."""
-    rake = nshm2022_to_realisation.mean_rake(
-        [_section("A", "a", 170.0), _section("A", "b", -170.0)]
-    )
+    rake = nshm.mean_rake([_section("A", "a", 170.0), _section("A", "b", -170.0)])
     assert abs((rake + 180) % 360 - 180) == pytest.approx(180)
 
 
@@ -229,21 +234,19 @@ def test_draw_initial_fault_in_proportion_to_area() -> None:
     assert faults["long"].area() == pytest.approx(10 * faults["short"].area())
 
     np.random.seed(1)
-    draws = [nshm2022_to_realisation.draw_initial_fault(faults) for _ in range(10_000)]
+    draws = [nshm.draw_initial_fault(faults) for _ in range(10_000)]
     # The standard error of the proportion is about 0.003.
     assert draws.count("short") / len(draws) == pytest.approx(1 / 11, abs=0.015)
 
     np.random.seed(1)
-    assert [
-        nshm2022_to_realisation.draw_initial_fault(faults) for _ in range(100)
-    ] == draws[:100]
+    assert [nshm.draw_initial_fault(faults) for _ in range(100)] == draws[:100]
 
 
-def test_generate_realisation_from_database(nshm_db: Path, tmp_path: Path) -> None:
+def test_generate_realisation_from_database(db: NSHMDB, tmp_path: Path) -> None:
     """A rupture from the database becomes a realisation in EPSG:2193."""
     realisation_ffp = tmp_path / "realisation.json"
-    nshm2022_to_realisation.generate_realisation(
-        nshm_db, _CRUSTAL + 7, realisation_ffp, defaults.DefaultsVersion.v26_7_1Hz
+    nshm.write_fault_rupture_realisation(
+        db, _CRUSTAL + 7, realisation_ffp, defaults.DefaultsVersion.v26_7_1Hz
     )
 
     source_config = SourceConfig.read_from_realisation(realisation_ffp)
@@ -278,13 +281,11 @@ def test_generate_realisation_from_database(nshm_db: Path, tmp_path: Path) -> No
     assert set(propagation.rupture_causality_tree) == {"Alpha", "Beta"}
 
 
-def test_generate_realisation_with_skipped_sections(
-    nshm_db: Path, tmp_path: Path
-) -> None:
+def test_generate_realisation_with_skipped_sections(db: NSHMDB, tmp_path: Path) -> None:
     """A rupture that skips a fault section has one source for each part."""
     realisation_ffp = tmp_path / "realisation.json"
-    nshm2022_to_realisation.generate_realisation(
-        nshm_db,
+    nshm.write_fault_rupture_realisation(
+        db,
         _CRUSTAL + 8,
         realisation_ffp,
         defaults.DefaultsVersion.v26_7_1Hz,
@@ -295,26 +296,77 @@ def test_generate_realisation_with_skipped_sections(
     assert set(source_config.source_geometries) == {"Alpha (1)", "Alpha (2)"}
 
 
-def test_generate_realisation_missing_rupture(nshm_db: Path, tmp_path: Path) -> None:
-    """A rupture the database does not have stops with an error."""
-    with pytest.raises(typer.Exit):
-        nshm2022_to_realisation.generate_realisation(
-            nshm_db,
+def test_generate_realisation_missing_rupture(db: NSHMDB, tmp_path: Path) -> None:
+    """A rupture the database does not have raises a KeyError."""
+    with pytest.raises(KeyError, match="No rupture with fault_rupture_id 1001234"):
+        nshm.write_fault_rupture_realisation(
+            db,
             _CRUSTAL + 1234,
             tmp_path / "realisation.json",
             defaults.DefaultsVersion.v26_7_1Hz,
         )
 
 
-def test_generate_realisation_unknown_initial_fault(
-    nshm_db: Path, tmp_path: Path
-) -> None:
-    """An initial fault that is not in the rupture stops with an error."""
-    with pytest.raises(typer.Exit):
-        nshm2022_to_realisation.generate_realisation(
-            nshm_db,
+def test_generate_realisation_unknown_initial_fault(db: NSHMDB, tmp_path: Path) -> None:
+    """An initial fault that is not in the rupture raises a ValueError."""
+    with pytest.raises(ValueError, match="Initial fault 'Alpha' not found"):
+        nshm.write_fault_rupture_realisation(
+            db,
             _CRUSTAL + 9,
             tmp_path / "realisation.json",
             defaults.DefaultsVersion.v26_7_1Hz,
             initial_fault="Alpha",
         )
+
+
+def test_generate_realisation_rejects_lone_latitude(db: NSHMDB, tmp_path: Path) -> None:
+    """A latitude without a longitude raises a ValueError."""
+    with pytest.raises(ValueError, match="Both latitude and longitude"):
+        nshm.write_fault_rupture_realisation(
+            db,
+            _CRUSTAL + 7,
+            tmp_path / "realisation.json",
+            defaults.DefaultsVersion.v26_7_1Hz,
+            lat_hypo=-43.5,
+        )
+
+
+def _invoke(nshm_db: Path, rupture_id: int, tmp_path: Path, *options: str) -> Result:
+    return CliRunner().invoke(
+        realisation_gen.app,
+        [
+            "nshm-rupture",
+            str(nshm_db),
+            str(rupture_id),
+            str(tmp_path / "realisation.json"),
+            defaults.DefaultsVersion.v26_7_1Hz,
+            *options,
+        ],
+    )
+
+
+def test_command_unknown_rupture_exits_with_code_1(
+    nshm_db: Path, tmp_path: Path
+) -> None:
+    """The command reports an unknown rupture and exits with code 1."""
+    result = _invoke(nshm_db, _CRUSTAL + 1234, tmp_path)
+    assert result.exit_code == 1
+    assert f"No rupture with fault_rupture_id {_CRUSTAL + 1234} in {nshm_db}." in (
+        result.output
+    )
+
+
+def test_command_unknown_initial_fault_exits_with_code_1(
+    nshm_db: Path, tmp_path: Path
+) -> None:
+    """The command reports an unknown initial fault and exits with code 1."""
+    result = _invoke(nshm_db, _CRUSTAL + 9, tmp_path, "--initial-fault", "Alpha")
+    assert result.exit_code == 1
+    assert "Initial fault 'Alpha' not found in rupture" in result.output
+
+
+def test_command_lone_latitude_exits_with_code_1(nshm_db: Path, tmp_path: Path) -> None:
+    """The command reports a lone latitude and exits with code 1."""
+    result = _invoke(nshm_db, _CRUSTAL + 7, tmp_path, "--lat-hypo", "-43.5")
+    assert result.exit_code == 1
+    assert "Both latitude and longitude must be supplied." in result.output

@@ -37,7 +37,7 @@ SCALING_RELATIONS = {
 """The default magnitude scaling relation for each tectonic type."""
 
 
-def write_single_source_realisation(
+def write_centroid_source_realisation(
     realisation_ffp: Path,
     *,
     name: str,

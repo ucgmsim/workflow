@@ -213,7 +213,7 @@ def point_plane(point: sources.Point) -> sources.Plane:
 
     The generator draws finite faults alone, so a point source is drawn on the patch it
     already carries: `length_m` by `width_m` about the point, at its strike, dip and dip
-    direction, which `gcmt-to-realisation` sizes by magnitude scaling. genslip's path
+    direction, which `realisation-gen gcmt` sizes by magnitude scaling. genslip's path
     gave a point source one subfault and a cosine slip-rate function; this one has a slip
     distribution and the finite-fault pulse instead.
 

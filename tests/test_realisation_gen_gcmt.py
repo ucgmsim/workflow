@@ -9,12 +9,14 @@ import pyproj
 import pytest
 import requests
 import typer
+from typer.testing import CliRunner
 
 from gm_models.constants import TectType
 from source_modelling import focal_mechanism, magnitude_scaling, moment, sources
 from source_modelling.community_fault_model import NodalPlane
 from workflow import defaults
 from workflow.defaults import DefaultsVersion
+from workflow.realisation_gen import gcmt
 from workflow.realisations import (
     BroadbandParameters,
     EmpiricalParameters,
@@ -26,7 +28,7 @@ from workflow.realisations import (
     RuptureVelocity,
     SourceConfig,
 )
-from workflow.scripts import gcmt_to_realisation
+from workflow.scripts import realisation_gen
 
 SOLUTIONS = pd.DataFrame(
     {
@@ -61,16 +63,16 @@ def solutions_ffp(tmp_path: Path) -> Path:
         ("2017p795065", TectType.SUBDUCTION_SLAB),
     ],
 )
-def test_gcmt_to_realisation_tectonic_type(
+def test_write_gcmt_realisation_tectonic_type(
     tmp_path: Path, solutions_ffp: Path, event_id: str, tect_type: TectType
 ) -> None:
     realisation_ffp = tmp_path / "realisation.json"
 
-    gcmt_to_realisation.gcmt_to_realisation(
+    gcmt.write_gcmt_realisation(
         event_id,
         DefaultsVersion.v24_2_2_1,
         realisation_ffp,
-        gcmt_to_realisation.SourceType.FINITE_FAULT,
+        gcmt.SourceType.FINITE_FAULT,
         solution_origin=solutions_ffp,
     )
 
@@ -80,16 +82,16 @@ def test_gcmt_to_realisation_tectonic_type(
     assert empirical.models == defaults.models
 
 
-def test_gcmt_to_realisation_most_likely_nodal_plane(
+def test_write_gcmt_realisation_most_likely_nodal_plane(
     tmp_path: Path, solutions_ffp: Path
 ) -> None:
     realisation_ffp = tmp_path / "realisation.json"
 
-    gcmt_to_realisation.gcmt_to_realisation(
+    gcmt.write_gcmt_realisation(
         "2103645",
         DefaultsVersion.v24_2_2_1,
         realisation_ffp,
-        gcmt_to_realisation.SourceType.FINITE_FAULT,
+        gcmt.SourceType.FINITE_FAULT,
         solution_origin=solutions_ffp,
     )
 
@@ -105,16 +107,16 @@ def test_gcmt_to_realisation_most_likely_nodal_plane(
     assert RealisationMetadata.read_from_realisation(realisation_ffp).tag == "geonet"
 
 
-def test_gcmt_to_realisation_tectonic_type_override(
+def test_write_gcmt_realisation_tectonic_type_override(
     tmp_path: Path, solutions_ffp: Path
 ) -> None:
     realisation_ffp = tmp_path / "realisation.json"
 
-    gcmt_to_realisation.gcmt_to_realisation(
+    gcmt.write_gcmt_realisation(
         "2103645",
         DefaultsVersion.v24_2_2_1,
         realisation_ffp,
-        gcmt_to_realisation.SourceType.FINITE_FAULT,
+        gcmt.SourceType.FINITE_FAULT,
         tectonic_type=focal_mechanism.TectonicType.CRUSTAL,
         solution_origin=solutions_ffp,
     )
@@ -123,17 +125,17 @@ def test_gcmt_to_realisation_tectonic_type_override(
     assert empirical.tect_type is TectType.ACTIVE_SHALLOW
 
 
-def test_gcmt_to_realisation_all_numeric_public_ids(tmp_path: Path) -> None:
+def test_write_gcmt_realisation_all_numeric_public_ids(tmp_path: Path) -> None:
     # A CSV with only numeric PublicIDs must still be looked up by string ID.
     solutions_ffp = tmp_path / "solutions.csv"
     SOLUTIONS[SOLUTIONS["PublicID"] == "2103645"].to_csv(solutions_ffp, index=False)
     realisation_ffp = tmp_path / "realisation.json"
 
-    gcmt_to_realisation.gcmt_to_realisation(
+    gcmt.write_gcmt_realisation(
         "2103645",
         DefaultsVersion.v24_2_2_1,
         realisation_ffp,
-        gcmt_to_realisation.SourceType.FINITE_FAULT,
+        gcmt.SourceType.FINITE_FAULT,
         solution_origin=solutions_ffp,
     )
 
@@ -161,7 +163,7 @@ LEONARD = magnitude_scaling.ScalingRelation.LEONARD2014
         ("2103645", None, LEONARD, INTERFACE, LEONARD),
     ],
 )
-def test_gcmt_to_realisation_source_defaults(
+def test_write_gcmt_realisation_source_defaults(
     tmp_path: Path,
     solutions_ffp: Path,
     event_id: str,
@@ -178,11 +180,11 @@ def test_gcmt_to_realisation_source_defaults(
         "magnitude_to_length_width",
         wraps=magnitude_scaling.magnitude_to_length_width,
     ) as scaling:
-        gcmt_to_realisation.gcmt_to_realisation(
+        gcmt.write_gcmt_realisation(
             event_id,
             DefaultsVersion.v24_2_2_1,
             realisation_ffp,
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
+            gcmt.SourceType.FINITE_FAULT,
             scaling_relation=scaling_relation,
             tectonic_type=tectonic_type,
             solution_origin=solutions_ffp,
@@ -222,17 +224,17 @@ def test_gcmt_to_realisation_source_defaults(
     )
 
 
-def test_gcmt_to_realisation_warns_below_scaling_range(
+def test_write_gcmt_realisation_warns_below_scaling_range(
     tmp_path: Path, solutions_ffp: Path
 ) -> None:
     """A slab event below Contreras' magnitude range is extrapolated, with a warning."""
 
     with pytest.warns(UserWarning, match="out of range"):
-        gcmt_to_realisation.gcmt_to_realisation(
+        gcmt.write_gcmt_realisation(
             "2017p795065",
             DefaultsVersion.v24_2_2_1,
             tmp_path / "realisation.json",
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
+            gcmt.SourceType.FINITE_FAULT,
             solution_origin=solutions_ffp,
         )
 
@@ -246,18 +248,18 @@ def test_gcmt_to_realisation_warns_below_scaling_range(
         {"lon_hypo": 173.02},
     ],
 )
-def test_gcmt_to_realisation_rejects_lone_hypocentre_option(
+def test_write_gcmt_realisation_rejects_lone_hypocentre_option(
     tmp_path: Path, solutions_ffp: Path, hypocentre_option: dict[str, float]
 ) -> None:
     """Half of a hypocentre pair is rejected rather than silently ignored."""
     realisation_ffp = tmp_path / "realisation.json"
 
-    with pytest.raises(typer.BadParameter, match="must be given together"):
-        gcmt_to_realisation.gcmt_to_realisation(
+    with pytest.raises(ValueError, match="must be given together"):
+        gcmt.write_gcmt_realisation(
             "2016p858000",
             DefaultsVersion.v24_2_2_1,
             realisation_ffp,
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
+            gcmt.SourceType.FINITE_FAULT,
             solution_origin=solutions_ffp,
             shypo=hypocentre_option.get("shypo"),
             dhypo=hypocentre_option.get("dhypo"),
@@ -295,10 +297,8 @@ def test_nodal_planes_from_tensor(ffp: Path) -> None:
     ]
     assert with_planes
     for properties in with_planes:
-        planes = focal_mechanism.nodal_planes_from_tensor(
-            gcmt_to_realisation._usgs_tensor(properties)
-        )
-        published = gcmt_to_realisation._usgs_nodal_plane(properties, 1)
+        planes = focal_mechanism.nodal_planes_from_tensor(gcmt._usgs_tensor(properties))
+        published = gcmt._usgs_nodal_plane(properties, 1)
         # Published planes are rounded to whole degrees.
         assert all(
             focal_mechanism.kagan_angle(plane, published) < 1.0 for plane in planes
@@ -316,19 +316,17 @@ def http_response(status_code: int, body: dict | str) -> requests.Response:
 def run_usgs(
     realisation_ffp: Path, event_id: str, response: requests.Response, **kwargs: Any
 ) -> MagicMock:
-    """Run `gcmt_to_realisation` on a USGS event, with the service mocked.
+    """Run `write_gcmt_realisation` on a USGS event, with the service mocked.
 
     Returns the mock of `requests.get`.
     """
-    with patch.object(
-        gcmt_to_realisation.requests, "get", return_value=response
-    ) as get:
-        gcmt_to_realisation.gcmt_to_realisation(
+    with patch.object(gcmt.requests, "get", return_value=response) as get:
+        gcmt.write_gcmt_realisation(
             event_id,
             DefaultsVersion.v24_2_2_1,
             realisation_ffp,
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
-            catalogue=gcmt_to_realisation.Catalogue.USGS,
+            gcmt.SourceType.FINITE_FAULT,
+            catalogue=gcmt.Catalogue.USGS,
             **kwargs,
         )
     return get
@@ -336,9 +334,9 @@ def run_usgs(
 
 def test_usgs_solution_from_geojson() -> None:
     """The preferred moment tensor's centroid, moment and nodal planes are read."""
-    solution = gcmt_to_realisation.usgs_solution_from_geojson(usgs_event())
+    solution = gcmt.usgs_solution_from_geojson(usgs_event())
 
-    assert solution == gcmt_to_realisation.CMTSolution(
+    assert solution == gcmt.CMTSolution(
         latitude=-31.38,
         longitude=-71.77,
         centroid_depth=25.5,
@@ -354,7 +352,7 @@ def test_usgs_solution_reads_slip_as_rake_and_hypocentre_without_centroid() -> N
     for key in ("derived-latitude", "derived-longitude", "derived-depth"):
         del properties[key]
 
-    solution = gcmt_to_realisation.usgs_solution_from_geojson(event)
+    solution = gcmt.usgs_solution_from_geojson(event)
 
     assert solution.nodal_planes[0] == NodalPlane(180.0, 71.0, 92.0)
     assert (solution.latitude, solution.longitude, solution.centroid_depth) == (
@@ -369,7 +367,7 @@ def test_usgs_solution_without_moment_tensor() -> None:
     del event["properties"]["products"]["moment-tensor"]
 
     with pytest.raises(ValueError, match="has no moment tensor"):
-        gcmt_to_realisation.usgs_solution_from_geojson(event)
+        gcmt.usgs_solution_from_geojson(event)
 
 
 def test_usgs_solution_without_nodal_planes() -> None:
@@ -379,10 +377,10 @@ def test_usgs_solution_without_nodal_planes() -> None:
     ]
 
     with pytest.raises(ValueError, match="us_20003k7a_mww.*nodal-plane-2-dip"):
-        gcmt_to_realisation.usgs_solution_from_geojson(event)
+        gcmt.usgs_solution_from_geojson(event)
 
 
-def test_gcmt_to_realisation_from_usgs(tmp_path: Path) -> None:
+def test_write_gcmt_realisation_from_usgs(tmp_path: Path) -> None:
     """A realisation outside New Zealand from the USGS event, classified globally."""
     realisation_ffp = tmp_path / "realisation.json"
 
@@ -428,12 +426,12 @@ def test_gcmt_to_realisation_from_usgs(tmp_path: Path) -> None:
         (409, "Error 409: Conflict\n\nThe requested event has been deleted."),
     ],
 )
-def test_gcmt_to_realisation_unknown_usgs_event(
+def test_write_gcmt_realisation_unknown_usgs_event(
     tmp_path: Path, status_code: int, body: str
 ) -> None:
     realisation_ffp = tmp_path / "realisation.json"
 
-    with pytest.raises(typer.BadParameter, match=f"HTTP {status_code}"):
+    with pytest.raises(ValueError, match=f"HTTP {status_code}"):
         run_usgs(realisation_ffp, "us0000none", http_response(status_code, body))
 
     assert not realisation_ffp.exists()
@@ -442,47 +440,47 @@ def test_gcmt_to_realisation_unknown_usgs_event(
 def test_geonet_solutions_fetches_with_timeout() -> None:
     """The GeoNet file is fetched with the same timeout as the USGS service."""
     with patch.object(
-        gcmt_to_realisation.requests,
+        gcmt.requests,
         "get",
         return_value=http_response(200, SOLUTIONS.to_csv(index=False)),
     ) as get:
-        solution = gcmt_to_realisation.read_geonet_solution(
-            "2016p858000", gcmt_to_realisation._geonet_solutions(None)
+        solution = gcmt.read_geonet_solution(
+            "2016p858000", gcmt._geonet_solutions(None)
         )
 
-    assert get.call_args.args == (gcmt_to_realisation.MOMENT_TENSOR_SOLUTION_URL,)
-    assert get.call_args.kwargs["timeout"] == gcmt_to_realisation.CATALOGUE_TIMEOUT_S
+    assert get.call_args.args == (gcmt.MOMENT_TENSOR_SOLUTION_URL,)
+    assert get.call_args.kwargs["timeout"] == gcmt.CATALOGUE_TIMEOUT_S
     assert solution.centroid_depth == 16.0
 
 
 def test_geonet_solutions_http_error() -> None:
     with (
         patch.object(
-            gcmt_to_realisation.requests,
+            gcmt.requests,
             "get",
             return_value=http_response(503, "Service Unavailable"),
         ),
         pytest.raises(ValueError, match="GeoNet.*HTTP 503: Service Unavailable"),
     ):
-        gcmt_to_realisation._geonet_solutions(None)
+        gcmt._geonet_solutions(None)
 
 
-def test_gcmt_to_realisation_rejects_solution_origin_for_usgs(
+def test_write_gcmt_realisation_rejects_solution_origin_for_usgs(
     tmp_path: Path, solutions_ffp: Path
 ) -> None:
 
-    with pytest.raises(typer.BadParameter, match="only for the geonet catalogue"):
-        gcmt_to_realisation.gcmt_to_realisation(
+    with pytest.raises(ValueError, match="only for the geonet catalogue"):
+        gcmt.write_gcmt_realisation(
             "2016p858000",
             DefaultsVersion.v24_2_2_1,
             tmp_path / "realisation.json",
-            gcmt_to_realisation.SourceType.FINITE_FAULT,
-            catalogue=gcmt_to_realisation.Catalogue.USGS,
+            gcmt.SourceType.FINITE_FAULT,
+            catalogue=gcmt.Catalogue.USGS,
             solution_origin=solutions_ffp,
         )
 
 
-def test_gcmt_to_realisation_from_usgs_tensor_only(tmp_path: Path) -> None:
+def test_write_gcmt_realisation_from_usgs_tensor_only(tmp_path: Path) -> None:
     """A preferred moment tensor without nodal planes is used, through its tensor."""
     realisation_ffp = tmp_path / "realisation.json"
 
@@ -508,3 +506,49 @@ def test_gcmt_to_realisation_from_usgs_tensor_only(tmp_path: Path) -> None:
     # A near-vertical strike-slip fault, on one of the two planes.
     assert plane.dip > 80.0
     assert min(abs(plane.strike - 230.8), abs(plane.strike - 322.0)) < 0.5
+
+
+def test_command_lone_hypocentre_option_is_a_bad_parameter(
+    tmp_path: Path, solutions_ffp: Path
+) -> None:
+    """The command turns a hypocentre option error into a bad parameter."""
+    result = CliRunner().invoke(
+        realisation_gen.app,
+        [
+            "gcmt",
+            "2016p858000",
+            DefaultsVersion.v24_2_2_1,
+            str(tmp_path / "realisation.json"),
+            "finite-fault",
+            "--solution-origin",
+            str(solutions_ffp),
+            "--shypo",
+            "0.1",
+        ],
+        standalone_mode=False,
+    )
+    assert isinstance(result.exception, typer.BadParameter)
+    assert "must be given together" in str(result.exception)
+    assert result.exception.param_hint is None
+
+
+def test_command_unknown_event_is_a_bad_parameter_for_event_id(
+    tmp_path: Path, solutions_ffp: Path
+) -> None:
+    """The command reports an event that is not in the catalogue against EVENT_ID."""
+    result = CliRunner().invoke(
+        realisation_gen.app,
+        [
+            "gcmt",
+            "no-such-event",
+            DefaultsVersion.v24_2_2_1,
+            str(tmp_path / "realisation.json"),
+            "finite-fault",
+            "--solution-origin",
+            str(solutions_ffp),
+        ],
+        standalone_mode=False,
+    )
+    assert isinstance(result.exception, typer.BadParameter)
+    assert result.exception.param_hint == "EVENT_ID"
+    assert "not found" in str(result.exception)

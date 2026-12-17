@@ -1,4 +1,4 @@
-"""Tests for the nshm2022-ds-to-realisation script."""
+"""Tests for the NSHM DS rupture realisation writer and its command."""
 
 import importlib.resources
 import sqlite3
@@ -6,13 +6,15 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-import typer
+from typer.testing import CliRunner
 
 from gm_models.constants import TectType
 from nshmdb import constants as nshmdb_constants
+from nshmdb.read import NSHMDB
 from source_modelling import focal_mechanism, magnitude_scaling, sources
 from source_modelling.moment import BoldM
 from workflow import defaults
+from workflow.realisation_gen import common, nshm
 from workflow.realisations import (
     EmpiricalParameters,
     Magnitudes,
@@ -21,7 +23,7 @@ from workflow.realisations import (
     RupturePropagationConfig,
     SourceConfig,
 )
-from workflow.scripts import nshm2022_ds_to_realisation
+from workflow.scripts import realisation_gen
 
 VERSION = defaults.DefaultsVersion.v26_7_1Hz
 
@@ -97,20 +99,37 @@ def nshm_db(tmp_path: Path) -> Path:
 
 def _run(nshm_db: Path, name: str, tmp_path: Path) -> Path:
     realisation_ffp = tmp_path / "out" / "realisation.json"
-    nshm2022_ds_to_realisation.nshm2022_ds_to_realisation(
-        nshm_db, _rupture_id(name), realisation_ffp, VERSION
-    )
+    with NSHMDB(nshm_db) as db:
+        nshm.write_ds_rupture_realisation(
+            db, _rupture_id(name), realisation_ffp, VERSION
+        )
     return realisation_ffp
 
 
 def test_missing_rupture(nshm_db: Path, tmp_path: Path) -> None:
-    """An unknown ds_rupture_id exits with code 1 and writes nothing."""
+    """An unknown ds_rupture_id raises a KeyError and writes nothing."""
     realisation_ffp = tmp_path / "realisation.json"
-    with pytest.raises(typer.Exit) as exit_info:
-        nshm2022_ds_to_realisation.nshm2022_ds_to_realisation(
-            nshm_db, 4_999_999_000_000, realisation_ffp, VERSION
+    with (
+        NSHMDB(nshm_db) as db,
+        pytest.raises(KeyError, match="No DS rupture with ds_rupture_id"),
+    ):
+        nshm.write_ds_rupture_realisation(
+            db, 4_999_999_000_000, realisation_ffp, VERSION
         )
-    assert exit_info.value.exit_code == 1
+    assert not realisation_ffp.exists()
+
+
+def test_command_missing_rupture(nshm_db: Path, tmp_path: Path) -> None:
+    """The command reports an unknown ds_rupture_id and exits with code 1."""
+    realisation_ffp = tmp_path / "realisation.json"
+    result = CliRunner().invoke(
+        realisation_gen.app,
+        ["nshm-ds", str(nshm_db), "4999999000000", str(realisation_ffp), VERSION],
+    )
+    assert result.exit_code == 1
+    assert f"No DS rupture with ds_rupture_id 4999999000000 in {nshm_db}." in (
+        result.output
+    )
     assert not realisation_ffp.exists()
 
 
@@ -163,7 +182,7 @@ def test_realisation_per_tectonic_type(
     assert plane.strike == pytest.approx(strike, abs=0.5)
     assert plane.dip == pytest.approx(dip, abs=0.5)
     length, _ = magnitude_scaling.magnitude_to_length_width(
-        nshm2022_ds_to_realisation.single_source.SCALING_RELATIONS[tectonic_type],
+        common.SCALING_RELATIONS[tectonic_type],
         BoldM(magnitude),
         rake,
     )

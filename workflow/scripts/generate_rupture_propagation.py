@@ -25,11 +25,11 @@ Can be run in the cybershake container. Can also be run from your own computer u
 
 Usage
 -----
-`nshm2022-to-realisation REALISATION_FFP INTIAL_FAULT RAKES`
+`generate-rupture-propagation REALISATION_FFP INTIAL_FAULT RAKES`
 
 For More Help
 -------------
-See the output of `nshm2022-to-realisation --help`.
+See the output of `generate-rupture-propagation --help`.
 """
 
 import random
