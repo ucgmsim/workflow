@@ -23,9 +23,10 @@ Outputs
    - `latitude (station)`, `longitude (station)`: the station's location.
 
    Each sample is the Backus average of NZCVM over the depths nearest to it, which run
-   half-way to its neighbours, with the clamps applied to that average. So the samples are the layers of a 1D model with
-   interfaces at the midpoints between depths: at resolution `dz` the first layer is
-   `dz / 2` thick, the rest are `dz` thick, and the last sample is the half-space.
+   half-way to its neighbours, with the clamps applied to that average. So the samples
+   are the layers of a 1D model with interfaces at the midpoints between depths: at
+   resolution `dz` the first layer is `dz / 2` thick, the rest are `dz` thick, and the
+   last sample is the half-space.
    (Samples are point values if the realisation's `nzcvm` layers have no `backus` layer.)
 
 Environment
