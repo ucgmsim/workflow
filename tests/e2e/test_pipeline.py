@@ -151,8 +151,9 @@ def test_tools_installed() -> None:
     commands = [
         "gcmt-to-realisation", "generate-domain", "realisation-to-srf", "check-srf",
         "srf-to-hdf5", "generate-stoch", "generate-station-coordinates",
-        "create-nzvm-input", "nzcvm", "validate-sfile", "create-sw4-input",
-        "lf-to-xarray", "hf-sim", "bb-sim", "im-calc", "create-imdb", "extract-subset",
+        "extract-site-profiles", "create-nzvm-input", "nzcvm", "validate-sfile",
+        "create-sw4-input", "lf-to-xarray", "hf-sim", "bb-sim", "im-calc",
+        "create-imdb", "extract-subset",
     ]  # fmt: skip
     missing = [command for command in commands if shutil.which(command) is None]
     missing += [
@@ -272,6 +273,17 @@ def test_generate_station_coordinates(
     with h5py.File(stations / "stations.h5") as handle:
         assert sorted(handle) == STATIONS
     assert sorted(pd.read_parquet(stations / "stations.parquet").index) == STATIONS
+
+
+def test_extract_site_profiles(realisation: Path, work: Path) -> None:
+    """NZCVM's (synthetic) velocity profile under every station."""
+    stations = work / "stations/stations.parquet"
+    require(stations)
+    output = work / "site_profiles.h5"
+    run("extract-site-profiles", realisation, stations, output)
+    with xr.open_dataset(output) as profiles:
+        assert sorted(profiles["station"].values) == STATIONS
+        assert (profiles["vs"] > 0.0).all() and (profiles["rho"] > 0.0).all()
 
 
 def test_velocity_model(realisation: Path, work: Path) -> None:

@@ -106,6 +106,7 @@ validate-sfile = "workflow.scripts.validate_sfile:app"
 create-nzvm-input = "workflow.scripts.nzvm_input_template:app"
 create-sw4-input = "workflow.scripts.sw4_template:app"
 extract-subset = "workflow.scripts.extract_subset:app"
+extract-site-profiles = "workflow.scripts.extract_site_profiles:app"
 
 [tool.setuptools.package-dir]
 workflow = "workflow"

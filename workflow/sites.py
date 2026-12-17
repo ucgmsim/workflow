@@ -3,7 +3,8 @@
 Every stage that needs to know about a site reads it from one parquet file,
 indexed by station name, with one row per station. `generate-station-coordinates`
 reads the full site table and writes the in-domain stations to
-`stations.parquet`, which `hf-sim` and `bb-sim` read in turn.
+`stations.parquet`, which `hf-sim`, `bb-sim` and `extract-site-profiles` read in
+turn.
 
 Columns
 -------
