@@ -23,7 +23,7 @@ Outputs
    - `latitude (station)`, `longitude (station)`: the station's location.
 
    Each sample is the Backus average of NZCVM over the depths nearest to it, which run
-   half-way to its neighbours. So the samples are the layers of a 1D model with
+   half-way to its neighbours, with the clamps applied to that average. So the samples are the layers of a 1D model with
    interfaces at the midpoints between depths: at resolution `dz` the first layer is
    `dz / 2` thick, the rest are `dz` thick, and the last sample is the half-space.
    (Samples are point values if the realisation's `nzcvm` layers have no `backus` layer.)
@@ -67,8 +67,8 @@ def extract_site_profiles(
     realisation_ffp: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     sites_ffp: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     output_ffp: Annotated[Path, typer.Argument(dir_okay=False)],
-    depth: Annotated[float, typer.Option()] = 5000.0,
-    resolution: Annotated[float, typer.Option()] = 100.0,
+    depth: float = 5000.0,
+    resolution: float = 100.0,
 ) -> None:
     """Extract the velocity profile under every station from NZCVM.
 
@@ -82,6 +82,7 @@ def extract_site_profiles(
         Path to write the profiles to (HDF5).
     depth : float
         Depth of the deepest sample (m), rounded up to a multiple of the resolution.
+        The default is below the base of NZCVM's deepest basins.
     resolution : float
         Spacing of the samples (m). The default is the surface grid spacing of a 1 Hz
         simulation: a finer profile resolves layers the simulation did not.
@@ -110,12 +111,12 @@ def extract_site_profiles(
     dims = ("station", "depth")
     profiles = xr.Dataset(
         {
-            "vs": (dims, qualities["vs"].values, {"units": "m/s"}),
-            "rho": (dims, qualities["rho"].values, {"units": "kg/m^3"}),
+            "vs": (dims, qualities["vs"].to_numpy(), {"units": "m/s"}),
+            "rho": (dims, qualities["rho"].to_numpy(), {"units": "kg/m^3"}),
         },
         coords={
             "station": stations.index,
-            "depth": ("depth", grid["nominal_depth"].values, {"units": "m"}),
+            "depth": ("depth", grid["nominal_depth"].to_numpy(), {"units": "m"}),
             "latitude": ("station", stations["latitude"]),
             "longitude": ("station", stations["longitude"]),
         },

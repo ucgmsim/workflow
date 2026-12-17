@@ -27,8 +27,8 @@ STATIONS = pd.DataFrame(
     {"latitude": [-43.6, -43.5, -43.7], "longitude": [172.2, 172.4, 173.0]},
     index=pd.Index(["ZULU", "ALFA", "MIKE"], name=sites.INDEX),
 )
-# Keeps the Backus samples off the offshore model's layer interfaces, where float32
-# rounding picks the side.
+# Not a round number, to keep the Backus samples off the offshore model's layer
+# interfaces, where float32 rounding picks the side.
 RESOLUTION = 230.0
 DEPTHS = RESOLUTION * np.arange(9)
 
@@ -91,7 +91,7 @@ def _rock_under_stations(
 def test_layout(profiles: xr.Dataset) -> None:
     """Stations keep their names and order, on a regular depth grid from the surface."""
     assert profiles["vs"].dims == profiles["rho"].dims == ("station", "depth")
-    assert profiles["station"].values.tolist() == STATIONS.index.tolist()
+    assert profiles["station"].to_numpy().tolist() == STATIONS.index.tolist()
     for name in STATIONS:
         np.testing.assert_array_equal(profiles[name], STATIONS[name])
     np.testing.assert_array_equal(profiles["depth"], DEPTHS)
@@ -123,12 +123,13 @@ def test_samples_average_their_layer(
     compliance = (1 / (rock["rho"] * rock["vs"] ** 2)).mean(axis=-1)
     vs = 1 / np.sqrt(compliance * rho)
 
-    min_vs = 500.0
+    min_vs = 500.0  # the default clamp's
     clamped = vs < min_vs
     assert clamped[:, 0].any() and not clamped.all()
-    np.testing.assert_allclose(profiles["vs"], np.maximum(vs, min_vs), rtol=1e-3)
-    np.testing.assert_allclose(
-        profiles["rho"].values[~clamped], rho[~clamped], rtol=1e-3
+    assert profiles["vs"].to_numpy() == pytest.approx(np.maximum(vs, min_vs), rel=1e-3)
+    # The clamp replaces the density where it raises Vs.
+    assert profiles["rho"].to_numpy()[~clamped] == pytest.approx(
+        rho[~clamped], rel=1e-3
     )
 
 
@@ -143,4 +144,4 @@ def test_samples_are_point_values_without_backus(
     profiles = _extract(tmp_path, settings)
     rock = _rock_under_stations(settings, DEPTHS)
     for name in ("vs", "rho"):
-        np.testing.assert_allclose(profiles[name], rock[name], rtol=1e-3)
+        assert profiles[name].to_numpy() == pytest.approx(rock[name], rel=1e-3)
