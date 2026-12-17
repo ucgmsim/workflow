@@ -51,7 +51,7 @@ def _fault(
     dip_dir: float,
     bottom_km: float = 12.0,
 ) -> sources.Fault:
-    """A fault hung from a (latitude, longitude) trace, as nshm2022-to-realisation builds them."""
+    """A fault hung from a (latitude, longitude) trace, as realisation-gen nshm-rupture builds them."""
     return sources.Fault.from_trace_points(
         np.array(trace), 0.0, bottom_km, dip, dip_dir=dip_dir
     )

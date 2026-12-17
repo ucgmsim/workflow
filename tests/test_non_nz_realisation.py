@@ -27,16 +27,17 @@ from source_modelling import focal_mechanism, sources
 from workflow import crs as realisation_crs
 from workflow import distances, sw4
 from workflow.defaults import DefaultsVersion
+from workflow.realisation_gen import gcmt
 from workflow.realisations import (
     DomainParameters,
     RupturePropagationConfig,
     SourceConfig,
 )
 from workflow.scripts import (
-    gcmt_to_realisation,
     generate_domain,
     generate_rupture,
     im_calc,
+    realisation_gen,
 )
 
 UTM_19S = pyproj.CRS.from_epsg(32719)
@@ -68,12 +69,12 @@ def make_realisation(tmp_path: Path, crs: str, region: str = "nz") -> Path:
     solutions = tmp_path / "solutions.csv"
     SOLUTIONS.to_csv(solutions, index=False)
     realisation = tmp_path / "realisation.json"
-    gcmt_to_realisation.gcmt_to_realisation(
+    gcmt.write_gcmt_realisation(
         EVENT,
         DefaultsVersion.v26_7_1Hz,
         realisation,
-        gcmt_to_realisation.SourceType.POINT_SOURCE,
-        nodal_plane=gcmt_to_realisation.NodalPlaneChoice.PLANE_1,
+        gcmt.SourceType.POINT_SOURCE,
+        nodal_plane=gcmt.NodalPlaneChoice.PLANE_1,
         tectonic_type=focal_mechanism.TectonicType.CRUSTAL,
         solution_origin=solutions,
         crs=realisation_crs.parse_crs(crs),
@@ -90,8 +91,15 @@ def test_nztm_is_refused_for_chile(tmp_path: Path) -> None:
 
 def test_unreadable_crs_is_a_bad_parameter(tmp_path: Path) -> None:
     result = CliRunner().invoke(
-        gcmt_to_realisation.app,
-        [EVENT, "26.7.1Hz", str(tmp_path / "realisation.json"), "--crs", "EPSG:4326"],
+        realisation_gen.app,
+        [
+            "gcmt",
+            EVENT,
+            "26.7.1Hz",
+            str(tmp_path / "realisation.json"),
+            "--crs",
+            "EPSG:4326",
+        ],
         standalone_mode=False,
     )
     assert isinstance(result.exception, typer.BadParameter)
@@ -101,8 +109,15 @@ def test_unreadable_crs_is_a_bad_parameter(tmp_path: Path) -> None:
 
 def test_unknown_region_is_a_bad_parameter(tmp_path: Path) -> None:
     result = CliRunner().invoke(
-        gcmt_to_realisation.app,
-        [EVENT, "26.7.1Hz", str(tmp_path / "realisation.json"), "--region", "mars"],
+        realisation_gen.app,
+        [
+            "gcmt",
+            EVENT,
+            "26.7.1Hz",
+            str(tmp_path / "realisation.json"),
+            "--region",
+            "mars",
+        ],
         standalone_mode=False,
     )
     assert isinstance(result.exception, typer.BadParameter)
@@ -228,12 +243,12 @@ def test_domain_over_the_global_coastline(tmp_path: Path) -> None:
     solutions_ffp = tmp_path / "solutions.csv"
     solutions.to_csv(solutions_ffp, index=False)
     realisation = tmp_path / "realisation.json"
-    gcmt_to_realisation.gcmt_to_realisation(
+    gcmt.write_gcmt_realisation(
         EVENT,
         DefaultsVersion.v26_7_1Hz,
         realisation,
-        gcmt_to_realisation.SourceType.POINT_SOURCE,
-        nodal_plane=gcmt_to_realisation.NodalPlaneChoice.PLANE_1,
+        gcmt.SourceType.POINT_SOURCE,
+        nodal_plane=gcmt.NodalPlaneChoice.PLANE_1,
         tectonic_type=focal_mechanism.TectonicType.CRUSTAL,
         solution_origin=solutions_ffp,
         crs=UTM_19S,

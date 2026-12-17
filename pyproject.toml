@@ -45,7 +45,7 @@ dependencies = [
   "schema",        # For loading realisations
   "structlog",     # Logging.
   "psutil",        # To get the CPU affinity for jobs
-  "requests",      # For gcmt-to-realisation --catalogue usgs
+  "requests",      # For realisation-gen gcmt --catalogue usgs
   "h5py>=3.15.1",
   "parse>=1.21.0",
   "rich>=14.3.2",
@@ -76,8 +76,7 @@ optional_dependencies_dev_groups = ["test", "dev", "types"]
 per_rule_ignores = { DEP002 = ["duckdb"] }
 
 [project.scripts]
-nshm2022-to-realisation = "workflow.scripts.nshm2022_to_realisation:app"
-gcmt-to-realisation = "workflow.scripts.gcmt_to_realisation:app"
+realisation-gen = "workflow.scripts.realisation_gen:app"
 realisation-to-srf = "workflow.scripts.realisation_to_srf:app"
 generate-rupture = "workflow.scripts.generate_rupture:app"
 generate-domain = "workflow.scripts.generate_domain:app"

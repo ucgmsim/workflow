@@ -1,70 +1,28 @@
-"""
-Generate a realisation from a CMT solution.
-
-Description
------------
-This script generates a realisation from a centroid moment tensor (CMT) solution. It fetches the solution from a catalogue chosen with `--catalogue`: the GeoNet CMT solutions catalogue (the default, New Zealand only, or a user-supplied CSV via `--solution-origin`) or the USGS ComCat event API (global, the event's preferred moment tensor). It then selects the most likely nodal plane, classifies the tectonic type for the empirical ground motion models, and generates a rupture geometry using the magnitude scaling relations in `source_modelling.magnitude_scaling`. The nodal plane and the tectonic type come from the `source_modelling.focal_mechanism` classifier of the realisation's region, or of the `global` region (the GEM Global Active Faults Database) where source_modelling has no data for the region.
-
-Inputs
-------
-1. event_id: The event ID in the catalogue, such as `2016p858000` (GeoNet) or `us20003k7a` (USGS).
-2. defaults_version: Scientific defaults to use (determines simulation resolution among many other things).
-3. realisation_ffp: Path to output realisation.
-4. source_type: The type of source to generate (finite fault or point source).
-
-Outputs
--------
-A realisation file containing source configurations, rupture propagation configurations, and metadata. The realisation is in the CRS given by `--crs`, EPSG:2193 (NZTM2000) by default; an event outside New Zealand needs a CRS that covers it, such as its UTM zone. Its region is `--region`, `nz` by default; an event outside New Zealand needs another, such as `global`.
-
-Environment
------------
-Can be run in the cybershake container. Can also be run from your own computer using the `gcmt-to-realisation` command which is installed after running `pip install ucgmsim-workflow@git+https://github.com/ucgmsim/workflow`.
-
-Usage
------
-`gcmt-to-realisation [OPTIONS] EVENT_ID DEFAULTS_VERSION REALISATION_FFP SOURCE_TYPE`
-
-For More Help
--------------
-See the output of `gcmt-to-realisation --help`.
-"""
+"""Realisations from CMT solutions in the GeoNet and USGS catalogues."""
 
 import dataclasses
 import io
 import json
-import warnings
 from enum import StrEnum, auto
 from pathlib import Path
-from typing import Annotated, TextIO
+from typing import TextIO
 
 import numpy as np
 import pandas as pd
 import pyproj
 import requests
-import typer
 
-from gm_models.constants import TectType
-from qcore import cli
 from qcore.uncertainties import distributions
 from source_modelling import (
     focal_mechanism,
     magnitude_scaling,
     moment,
-    sources,
 )
 from source_modelling.community_fault_model import NodalPlane
 from workflow import crs as realisation_crs
-from workflow import defaults, realisations
 from workflow import region as realisation_region
 from workflow.defaults import DefaultsVersion
-from workflow.realisations import (
-    EmpiricalParameters,
-    Magnitudes,
-    Rakes,
-    RealisationMetadata,
-    RupturePropagationConfig,
-    SourceConfig,
-)
+from workflow.realisation_gen import common
 
 MOMENT_TENSOR_SOLUTION_URL = "https://raw.githubusercontent.com/GeoNet/data/main/moment-tensor/GeoNet_CMT_solutions.csv"
 NAN_PUBLIC_ID = "9999999"
@@ -75,20 +33,6 @@ CATALOGUE_TIMEOUT_S = 30.0
 CLASSIFIER_FALLBACK_REGION = "global"
 """The `source_modelling` region whose classifier is used for a realisation
 region that `source_modelling` has no data for."""
-TECT_TYPES = {
-    focal_mechanism.TectonicType.CRUSTAL: TectType.ACTIVE_SHALLOW,
-    focal_mechanism.TectonicType.INTERFACE: TectType.SUBDUCTION_INTERFACE,
-    focal_mechanism.TectonicType.SLAB: TectType.SUBDUCTION_SLAB,
-}
-"""The ground motion model tectonic type for each tectonic type."""
-SCALING_RELATIONS = {
-    focal_mechanism.TectonicType.CRUSTAL: magnitude_scaling.ScalingRelation.LEONARD2014,
-    # Contreras (2022), from the group's subduction parameters summary (2026-04-09).
-    focal_mechanism.TectonicType.INTERFACE: magnitude_scaling.ScalingRelation.CONTRERAS_INTERFACE2017,
-    focal_mechanism.TectonicType.SLAB: magnitude_scaling.ScalingRelation.CONTRERAS_SLAB2020,
-}
-"""The default magnitude scaling relation for each tectonic type."""
-app = typer.Typer()
 
 
 class NodalPlaneChoice(StrEnum):
@@ -305,6 +249,10 @@ def fetch_usgs_solution(event_id: str) -> CMTSolution:
     return usgs_solution_from_geojson(json.loads(body))
 
 
+class CatalogueEventError(ValueError):
+    """The event is not in the catalogue, or the catalogue cannot be read."""
+
+
 class SamplingStrategy(StrEnum):
     """Sampling strategy for hypocentre location."""
 
@@ -325,52 +273,25 @@ class SourceType(StrEnum):
     """Use a point source approximation."""
 
 
-@cli.from_docstring(app)
-def gcmt_to_realisation(
-    event_id: Annotated[str, typer.Argument()],
-    defaults_version: Annotated[DefaultsVersion, typer.Argument()],
-    realisation_ffp: Annotated[Path, typer.Argument(writable=True, dir_okay=False)],
-    source_type: Annotated[SourceType, typer.Argument()],
-    hypocentre_strategy: Annotated[
-        SamplingStrategy, typer.Option()
-    ] = SamplingStrategy.CENTROID,
-    shypo: Annotated[float | None, typer.Option(min=0, max=1)] = None,
-    dhypo: Annotated[float | None, typer.Option(min=0, max=1)] = None,
-    lat_hypo: Annotated[
-        float | None,
-        typer.Option(min=-90, max=90),
-    ] = None,
-    lon_hypo: Annotated[
-        float | None,
-        typer.Option(min=-180, max=180),
-    ] = None,
-    scaling_relation: Annotated[
-        magnitude_scaling.ScalingRelation | None, typer.Option(case_sensitive=False)
-    ] = None,
-    nodal_plane: Annotated[
-        NodalPlaneChoice, typer.Option()
-    ] = NodalPlaneChoice.MOST_LIKELY,
-    tectonic_type: Annotated[
-        focal_mechanism.TectonicType | None, typer.Option()
-    ] = None,
-    catalogue: Annotated[Catalogue, typer.Option()] = Catalogue.GEONET,
-    solution_origin: Annotated[
-        Path | None,
-        typer.Option(
-            exists=True,
-            file_okay=True,
-            dir_okay=False,
-            readable=True,
-        ),
-    ] = None,
-    crs: Annotated[
-        pyproj.CRS, typer.Option(parser=realisation_crs.parse_crs)
-    ] = realisation_crs.DEFAULT_CRS,
-    region: Annotated[
-        str, typer.Option(parser=realisation_region.check_region)
-    ] = realisation_region.DEFAULT_REGION,
+def write_gcmt_realisation(
+    event_id: str,
+    defaults_version: DefaultsVersion,
+    realisation_ffp: Path,
+    source_type: SourceType,
+    hypocentre_strategy: SamplingStrategy = SamplingStrategy.CENTROID,
+    shypo: float | None = None,
+    dhypo: float | None = None,
+    lat_hypo: float | None = None,
+    lon_hypo: float | None = None,
+    scaling_relation: magnitude_scaling.ScalingRelation | None = None,
+    nodal_plane: NodalPlaneChoice = NodalPlaneChoice.MOST_LIKELY,
+    tectonic_type: focal_mechanism.TectonicType | None = None,
+    catalogue: Catalogue = Catalogue.GEONET,
+    solution_origin: Path | None = None,
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS,
+    region: str = realisation_region.DEFAULT_REGION,
 ) -> None:
-    """Generate a realisation from a CMT solution.
+    """Write a realisation from a CMT solution in a catalogue.
 
     Parameters
     ----------
@@ -427,24 +348,29 @@ def gcmt_to_realisation(
         `source_modelling` classifier of the same region, or of its ``global``
         region (the GEM Global Active Faults Database) for a region that
         `source_modelling` has no data for.
+
+    Raises
+    ------
+    ValueError
+        If the hypocentre options are an invalid combination, or if
+        `solution_origin` is given with a catalogue other than geonet.
+    CatalogueEventError
+        (A `ValueError`.) If the event is not in the catalogue, or the
+        catalogue cannot be read.
     """
     if (shypo is not None or dhypo is not None) and (
         lat_hypo is not None or lon_hypo is not None
     ):
-        raise typer.BadParameter(
+        raise ValueError(
             "The options shypo and dhypo are mutually exclusive with lat_hypo and lon_hypo."
         )
     if (shypo is None) != (dhypo is None):
-        raise typer.BadParameter("The options shypo and dhypo must be given together.")
+        raise ValueError("The options shypo and dhypo must be given together.")
     if (lat_hypo is None) != (lon_hypo is None):
-        raise typer.BadParameter(
-            "The options lat_hypo and lon_hypo must be given together."
-        )
+        raise ValueError("The options lat_hypo and lon_hypo must be given together.")
 
     if solution_origin and catalogue != Catalogue.GEONET:
-        raise typer.BadParameter(
-            "The option solution_origin is only for the geonet catalogue."
-        )
+        raise ValueError("The option solution_origin is only for the geonet catalogue.")
 
     try:
         match catalogue:
@@ -455,7 +381,7 @@ def gcmt_to_realisation(
             case Catalogue.USGS:
                 solution = fetch_usgs_solution(event_id)
     except ValueError as error:
-        raise typer.BadParameter(str(error), param_hint="EVENT_ID") from error
+        raise CatalogueEventError(str(error)) from error
 
     magnitude = moment.moment_to_magnitude(solution.moment, bold_m=True)
     centroid = solution.centroid
@@ -475,58 +401,11 @@ def gcmt_to_realisation(
 
     if tectonic_type is None:
         tectonic_type = classifier.tectonic_type(centroid, *solution.nodal_planes)
-    empirical_parameters = EmpiricalParameters.read_from_defaults(defaults_version)
-    empirical_parameters.tect_type = TECT_TYPES[tectonic_type]
-    if scaling_relation is None:
-        scaling_relation = SCALING_RELATIONS[tectonic_type]
 
-    # Calculate dip direction from strike (strike + 90 degrees for right-hand rule)
-    dip_direction = (selected_nodal_plane.strike + 90) % 360
-
-    length, width = magnitude_scaling.magnitude_to_length_width(
-        scaling_relation, magnitude, selected_nodal_plane.rake
-    )
-
-    # Create source based on source_type parameter
-    if source_type == SourceType.POINT_SOURCE:
-        source_geometry = sources.Point.from_lat_lon_depth(
-            point_coordinates=centroid * [1, 1, 1000],  # Convert km to metres
-            length_m=length * 1000,  # convert km to metres
-            width_m=width * 1000,  # convert km to metres
-            strike=selected_nodal_plane.strike,
-            dip=selected_nodal_plane.dip,
-            dip_dir=dip_direction,
-            crs=crs,
-        )
-
-    else:
-        plane = sources.Plane.from_centroid_strike_dip(
-            centroid,
-            selected_nodal_plane.dip,
-            length,
-            width,
-            strike=selected_nodal_plane.strike,
-            crs=crs,
-        )
-
-        if plane.bounds[:, 2].min() < 0:
-            warnings.warn(
-                f"Scaling relationship produced a plane with negative depth ({plane.bounds[:, 2].min() / 1000:.2f}km)."
-                " Shifting the plane down to correct."
-            )
-            plane.bounds[:, 2] -= plane.bounds[:, 2].min()
-
-        source_geometry = sources.Fault([plane])
-
+    hypocentre = None
+    hypocentre_lat_lon = None
     if lat_hypo is not None and lon_hypo is not None:
-        if source_type == SourceType.POINT_SOURCE:
-            # For point sources, hypocentre is always at the center (0.5, 0.5)
-            hypocentre = np.array([0.5, 0.5])
-        else:
-            # For plane sources, convert lat/lon to fault coordinates
-            hypocentre = plane.wgs_depth_coordinates_to_fault_coordinates(
-                np.array([lat_hypo, lon_hypo])
-            )
+        hypocentre_lat_lon = np.array([lat_hypo, lon_hypo])
     elif shypo is not None and dhypo is not None:
         hypocentre = np.array([shypo, dhypo])
     elif hypocentre_strategy == SamplingStrategy.AVERAGE:
@@ -543,46 +422,20 @@ def gcmt_to_realisation(
                 distributions.truncated_weibull(1),
             ]
         )
-    else:
-        hypocentre = np.array([1 / 2, 1 / 2])
 
-    source_config = SourceConfig(source_geometries={event_id: source_geometry}, crs=crs)
-    realisation_crs.check_sources(crs, source_config.source_geometries.values())
-    # A subduction source's own defaults, in the sections they change.
-    source_sections = realisations.source_sections(
-        defaults_version,
-        {
-            event_id: defaults.source_overrides(
-                defaults_version, tectonic_type.value, solution.centroid_depth
-            )
-        },
-    )
-    magnitudes = Magnitudes(magnitudes={event_id: magnitude})
-    rakes = Rakes(rakes={event_id: float(selected_nodal_plane.rake)})
-    rupture_config = RupturePropagationConfig(
-        rupture_causality_tree={event_id: None},
-        jump_points={},
-        hypocentre=hypocentre,
-    )
-    metadata = RealisationMetadata(
+    common.write_centroid_source_realisation(
+        realisation_ffp,
         name=event_id,
-        version="1",
-        defaults_version=defaults_version,
         tag=catalogue,
         region=region,
+        defaults_version=defaults_version,
+        crs=crs,
+        centroid=centroid,
+        magnitude=magnitude,
+        nodal_plane=selected_nodal_plane,
+        tectonic_type=tectonic_type,
+        scaling_relation=scaling_relation,
+        point_source=source_type == SourceType.POINT_SOURCE,
+        hypocentre=hypocentre,
+        hypocentre_lat_lon=hypocentre_lat_lon,
     )
-
-    realisation_ffp.parent.mkdir(parents=True, exist_ok=True)
-
-    for config in [
-        metadata,
-        source_config,
-        rupture_config,
-        magnitudes,
-        rakes,
-        empirical_parameters,
-        *source_sections,
-    ]:
-        config.write_to_realisation(realisation_ffp)
-
-    realisations.append_log_entry(realisation_ffp)
