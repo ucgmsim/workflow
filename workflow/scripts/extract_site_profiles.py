@@ -4,9 +4,8 @@ Description
 -----------
 Extract the 1D velocity profile under every station from NZCVM, with the layers (clamps
 included) that the realisation's simulation velocity model is built from. NZCVM is
-queried directly, not through a simulator's gridded model, so the profiles are the same
-for SW4 and EMOD3D. They differ a little from what either simulator reads, which is
-interpolated between grid points.
+queried directly, not through a simulator's gridded model, so the profiles don't depend
+on the simulator, and differ a little from what it reads off its grid.
 
 Inputs
 ------
@@ -47,17 +46,16 @@ See the output of `extract-site-profiles --help`.
 from pathlib import Path
 from typing import Annotated
 
-import dask
 import typer
-from nzcvm.config import VelocityModelConfig
+import xarray as xr
 from nzcvm.config.grids.borehole import BoreholeGridConfig
 from nzcvm.config.grids.model import Projection
 from nzcvm.grids.borehole import GRID_NAME, sites_from_frame
-from nzcvm.layers.pipeline import build_pipeline, execute_model_pipeline
-from nzcvm.velocity_model import VelocityModel
+from nzcvm.grids.builder import build_grids_from_config
+from nzcvm.layers.pipeline import build_pipeline
 
 from qcore import cli
-from workflow import log_utils, realisations, sites, utils, velocity_model
+from workflow import log_utils, realisations, sites, velocity_model
 from workflow.realisations import DomainParameters, NZCVMSettings, RealisationMetadata
 
 app = typer.Typer()
@@ -93,39 +91,34 @@ def extract_site_profiles(
     settings = NZCVMSettings.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
-    stations = sites.read_sites(sites_ffp)[["latitude", "longitude"]]
+    stations = sites.read_sites(sites_ffp)[["latitude", "longitude"]].astype(float)
 
-    config = VelocityModelConfig(
-        grid=BoreholeGridConfig(
+    grids = build_grids_from_config(
+        BoreholeGridConfig(
             surface=settings.surface,
             sites=sites_from_frame(stations),
             depth=depth,
             resolution_z=resolution,
-            chunks=settings.chunks,
             projection=Projection(crs=domain.crs),
-        ),
-        layers=velocity_model.layers(settings),
-    )
-    model = VelocityModel.from_config(config)
-    model = execute_model_pipeline(model, build_pipeline(model.geometry, config.layers))
-    qualities = model.qualities[GRID_NAME]
-
-    profiles = (
-        qualities[["vs", "rho"]]
-        .squeeze("j", drop=True)
-        .swap_dims(k="nominal_depth")
-        .drop_vars("k")
-        .rename(i="station", nominal_depth="depth")
-        .assign_coords(
-            station=stations.index,
-            latitude=("station", stations["latitude"].to_numpy(float)),
-            longitude=("station", stations["longitude"].to_numpy(float)),
         )
     )
-    profiles["vs"].attrs["units"] = "m/s"
-    profiles["rho"].attrs["units"] = "kg/m^3"
-    profiles["depth"].attrs["units"] = "m"
+    # The profiles are small next to the velocity models, so query them in one go.
+    grid = grids[GRID_NAME].compute()
+    pipeline = build_pipeline(grid.geometry, velocity_model.layers(settings))
+    qualities = pipeline(grid).squeeze("j")
 
-    with dask.config.set(scheduler="threads", num_workers=utils.get_available_cores()):
-        profiles.to_netcdf(output_ffp, engine="h5netcdf")
+    dims = ("station", "depth")
+    profiles = xr.Dataset(
+        {
+            "vs": (dims, qualities["vs"].values, {"units": "m/s"}),
+            "rho": (dims, qualities["rho"].values, {"units": "kg/m^3"}),
+        },
+        coords={
+            "station": stations.index,
+            "depth": ("depth", grid["nominal_depth"].values, {"units": "m"}),
+            "latitude": ("station", stations["latitude"]),
+            "longitude": ("station", stations["longitude"]),
+        },
+    )
+    profiles.to_netcdf(output_ffp, engine="h5netcdf")
     realisations.append_log_entry(realisation_ffp)

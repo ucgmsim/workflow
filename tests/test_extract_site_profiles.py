@@ -1,12 +1,10 @@
 """Tests for `workflow.scripts.extract_site_profiles`, on NZCVM's synthetic data."""
 
 import dataclasses
-from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyproj
 import pytest
 import shapely
 import xarray as xr
@@ -16,7 +14,7 @@ from nzcvm.config.layers.clamp import ClampLayerConfig
 
 from workflow import defaults, sites, velocity_model
 from workflow.bounding_box import BoundingBox
-from workflow.crs import DEFAULT_CRS
+from workflow.crs import DEFAULT_CRS, wgs_depth_to_projected
 from workflow.realisations import (
     DomainParameters,
     NZCVMSettings,
@@ -25,7 +23,10 @@ from workflow.realisations import (
 from workflow.scripts.extract_site_profiles import extract_site_profiles
 
 # Not in name order. The last is offshore in NZCVM's synthetic world.
-STATIONS = {"ZULU": (-43.6, 172.2), "ALFA": (-43.5, 172.4), "MIKE": (-43.7, 173.0)}
+STATIONS = pd.DataFrame(
+    {"latitude": [-43.6, -43.5, -43.7], "longitude": [172.2, 172.4, 173.0]},
+    index=pd.Index(["ZULU", "ALFA", "MIKE"], name=sites.INDEX),
+)
 # Keeps the Backus samples off the offshore model's layer interfaces, where float32
 # rounding picks the side.
 RESOLUTION = 230.0
@@ -46,12 +47,7 @@ def _extract(directory: Path, settings: NZCVMSettings) -> xr.Dataset:
     )
     settings.write_to_realisation(realisation)
 
-    latitude, longitude = np.array(list(STATIONS.values())).T
-    table = pd.DataFrame(
-        {"latitude": latitude, "longitude": longitude},
-        index=pd.Index(list(STATIONS), name=sites.INDEX),
-    )
-    table = table.reindex(columns=list(sites.COLUMNS), fill_value=1.0)
+    table = STATIONS.reindex(columns=list(sites.COLUMNS), fill_value=1.0)
     sites.write_sites(table, directory / "stations.parquet")
 
     output = directory / "profiles.h5"
@@ -74,40 +70,30 @@ def profiles(
 
 
 def _rock_under_stations(
-    settings: NZCVMSettings, *exclude: type[LayerConfig]
-) -> Callable[[np.ndarray], dict[str, np.ndarray]]:
-    """Read NZCVM at depths below every station, less the excluded layers.
+    settings: NZCVMSettings, depths: np.ndarray, *exclude: type[LayerConfig]
+) -> dict[str, np.ndarray]:
+    """NZCVM, less the excluded layers, at depths below every station.
 
-    The result takes depths of any shape, and returns arrays of shape
-    (station, *depths).
+    Each component has the shape (station, *depths.shape).
     """
-    latitude, longitude = np.array(list(STATIONS.values())).T
-    x, y = pyproj.Transformer.from_crs(4326, DEFAULT_CRS, always_xy=True).transform(
-        longitude, latitude
-    )
+    points = wgs_depth_to_projected(STATIONS.to_numpy())
     query = velocity_model.point_query(
         settings,
         DEFAULT_CRS,
-        shapely.MultiPoint(np.column_stack((x, y))),
+        shapely.MultiPoint(points),
         exclude=exclude,
         below_ground=True,
     )
-
-    def read(depths: np.ndarray) -> dict[str, np.ndarray]:
-        column = (-1,) + (1,) * depths.ndim
-        return query(x.reshape(column), y.reshape(column), depths[np.newaxis])
-
-    return read
+    x, y = points.T.reshape(2, -1, *(1,) * depths.ndim)
+    return query(x, y, depths[np.newaxis])
 
 
 def test_layout(profiles: xr.Dataset) -> None:
     """Stations keep their names and order, on a regular depth grid from the surface."""
     assert profiles["vs"].dims == profiles["rho"].dims == ("station", "depth")
-    assert profiles["station"].values.tolist() == list(STATIONS)
-    np.testing.assert_array_equal(
-        np.column_stack((profiles["latitude"], profiles["longitude"])),
-        list(STATIONS.values()),
-    )
+    assert profiles["station"].values.tolist() == STATIONS.index.tolist()
+    for name in STATIONS:
+        np.testing.assert_array_equal(profiles[name], STATIONS[name])
     np.testing.assert_array_equal(profiles["depth"], DEPTHS)
     units = {name: profiles[name].attrs["units"] for name in ("vs", "rho", "depth")}
     assert units == {"vs": "m/s", "rho": "kg/m^3", "depth": "m"}
@@ -126,10 +112,12 @@ def test_samples_average_their_layer(
     top = np.maximum(DEPTHS - RESOLUTION / 2, 0.0)
     thickness = DEPTHS + RESOLUTION / 2 - top
     fractions = (np.arange(backus.samples) + 0.5) / backus.samples
-    read = _rock_under_stations(
-        nzcvm_settings, BackusAveragedLayerConfig, ClampLayerConfig
+    rock = _rock_under_stations(
+        nzcvm_settings,
+        top[:, np.newaxis] + thickness[:, np.newaxis] * fractions,
+        BackusAveragedLayerConfig,
+        ClampLayerConfig,
     )
-    rock = read(top[:, np.newaxis] + thickness[:, np.newaxis] * fractions)
 
     rho = rock["rho"].mean(axis=-1)
     compliance = (1 / (rock["rho"] * rock["vs"] ** 2)).mean(axis=-1)
@@ -153,6 +141,6 @@ def test_samples_are_point_values_without_backus(
         layers=velocity_model.layers(nzcvm_settings, (BackusAveragedLayerConfig,)),
     )
     profiles = _extract(tmp_path, settings)
-    rock = _rock_under_stations(settings)(DEPTHS)
+    rock = _rock_under_stations(settings, DEPTHS)
     for name in ("vs", "rho"):
         np.testing.assert_allclose(profiles[name], rock[name], rtol=1e-3)
