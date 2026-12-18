@@ -350,7 +350,11 @@ class PerSourceConfiguration(RealisationConfiguration):
             name: self.from_dict(
                 section
                 | {
-                    key: section[key] | table if isinstance(table, dict) else table
+                    # A table the section leaves out, as `to_dict` drops an empty one,
+                    # is the segment's alone.
+                    key: section.get(key, {}) | table
+                    if isinstance(table, dict)
+                    else table
                     for key, table in self.segments.get(name, {}).items()
                 }
             )
@@ -862,8 +866,8 @@ class RuptureGenerationConfig(PerSourceConfiguration):
     its `parents` are the realisation's causality tree.
 
     `segments` is the generator's `[segments.<name>]`, a source's own `slip`, `rise`,
-    `rake` and `perturbation` tables, passed through as the rest is. A source's `speed`
-    comes from its :class:`RuptureVelocity` instead.
+    `rake`, `perturbation` and `roughness` tables, passed through as the rest is. A
+    source's `speed` comes from its :class:`RuptureVelocity` instead.
     """
 
     _config_key: ClassVar[str] = "rupture_generation"
@@ -901,6 +905,17 @@ class RuptureGenerationConfig(PerSourceConfiguration):
     of the generator's tree, and every fault still ruptures. A single fault has no tree,
     whatever this says.
     """
+    roughness: dict[str, Any] = dataclasses.field(default_factory=dict)
+    """A self-affine rough fault surface. The generator's `[roughness]`.
+
+    Empty, the default, leaves the faults smooth. `amplitude_ratio` turns roughness on:
+    0.005 is genslip's `alpha_rough` on the SCEC Broadband Platform (Graves & Pitarka).
+    The generator's `maximum_wavelength_km` (25), `hurst` (1) and `keep_depth` (off)
+    hold where the table leaves them out. Without `keep_depth`, each node moves along
+    the fault's normal, so a dipping fault that reaches the surface can have subfaults
+    above the ground. `keep_depth` moves nodes horizontally instead, by `1 / sin(dip)`
+    of the height, and keeps every node at its depth.
+    """
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -908,7 +923,7 @@ class RuptureGenerationConfig(PerSourceConfiguration):
 
         `propagation` is left out when it is `"predetermined"`, the value a section
         without it reads as, so `migrate` has no key to add to realisations written
-        before it existed. So are empty `segments`.
+        before it existed. So are empty `roughness` and empty `segments`.
 
         Returns
         -------
@@ -918,6 +933,8 @@ class RuptureGenerationConfig(PerSourceConfiguration):
         config_dict = super().to_dict()
         if self.propagation == "predetermined":
             del config_dict["propagation"]
+        if not self.roughness:
+            del config_dict["roughness"]
         return config_dict
 
 

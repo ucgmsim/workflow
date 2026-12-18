@@ -1282,12 +1282,18 @@ RUPTURE_GENERATION_SCHEMA = _with_segments(
                 ),
                 default="predetermined",
             ): Or(*RUPTURE_PROPAGATIONS),
+            Optional(
+                Literal(
+                    "roughness",
+                    description="A self-affine rough fault surface ([roughness]): smooth when absent or empty, amplitude_ratio 0.005 is Graves & Pitarka's",
+                )
+            ): _RUPTURE_GENERATOR_TABLE,
         }
     ),
     # The generator's `[segments.<name>]`, less `speed`, which `rupture_velocity` gives.
     {
         Optional(table): _RUPTURE_GENERATOR_TABLE
-        for table in ("slip", "rise", "rake", "perturbation")
+        for table in ("slip", "rise", "rake", "perturbation", "roughness")
     },
 )
 

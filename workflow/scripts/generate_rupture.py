@@ -20,6 +20,9 @@ hypocentre, as genslip moved them. The realisation's jump points are not used.
 A source with its own tables (`rupture_generation.segments` and
 `rupture_velocity.segments`) is drawn with them, as the generator's `[segments.<name>]`.
 
+`rupture_generation.roughness` is the generator's `[roughness]`. Absent or empty, the
+rupture file has no `[roughness]` and the faults are smooth.
+
 With `rupture_generation.propagation` set to `sampled` or `likeliest`, the generator
 chooses the tree from its jump model instead, rooted at the realisation's hypocentre, and
 the realisation's causality tree is not used for the rupture.
@@ -494,6 +497,9 @@ def build_rupture(
         )
         if deepened is not None:
             initial[table] = initial.get(table, {}) | {"factor": deepened}
+    # Left out when empty, so a smooth realisation's rupture file is as it was.
+    if rupture_generation.roughness:
+        rupture["roughness"] = rupture_generation.roughness
     segments = {name: tables for name, tables in segments.items() if tables}
     if segments:
         rupture["segments"] = segments
