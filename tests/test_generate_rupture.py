@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import shapely
+import tomli_w
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 from nzcvm.models.surface import Surface
 
@@ -780,3 +781,83 @@ def test_segments_of_no_source_are_refused() -> None:
             Seeds.random_seeds(),
             Path("faults.geojson"),
         )
+
+
+ROUGH = {"amplitude_ratio": 0.005}
+"""Graves & Pitarka's roughness, genslip's `alpha_rough` on the Broadband Platform."""
+
+
+def test_smooth_realisation_is_unchanged(tmp_path: Path) -> None:
+    """Without `roughness`, the realisation and the rupture file are as before it existed,
+    and the generator draws smooth faults."""
+    for version in defaults.DefaultsVersion:
+        rupture_generation = RuptureGenerationConfig.read_from_defaults(version)
+        assert rupture_generation.roughness == {}
+        assert "roughness" not in rupture_generation.to_dict()
+
+    realisation_ffp = tmp_path / "realisation.json"
+    _write_realisation(realisation_ffp, {"ne": NORTH_EAST}, {"ne": None})
+    assert (
+        "roughness" not in json.loads(realisation_ffp.read_text())["rupture_generation"]
+    )
+    rupture_path = tmp_path / "rupture.toml"
+    generate_rupture.write_rupture_input(
+        realisation_ffp, tmp_path / "faults.geojson", rupture_path
+    )
+    assert "roughness" not in tomllib.loads(rupture_path.read_text())
+    assert rupture_config.load(rupture_path).roughness.amplitude_ratio == 0.0
+
+
+def test_roughness_reaches_the_generator(tmp_path: Path) -> None:
+    """`roughness` round-trips through the realisation, becomes the rupture file's
+    `[roughness]`, and moves the faults the generator draws on."""
+    smooth_ffp = tmp_path / "smooth.json"
+    _write_realisation(smooth_ffp, {"ne": NORTH_EAST}, {"ne": None})
+    rough_ffp = tmp_path / "rough.json"
+    rough_ffp.write_text(smooth_ffp.read_text())
+    rough = dataclasses.replace(
+        RuptureGenerationConfig.read_from_realisation(smooth_ffp), roughness=ROUGH
+    )
+    rough.write_to_realisation(rough_ffp)
+    assert json.loads(rough_ffp.read_text())["rupture_generation"]["roughness"] == ROUGH
+    assert RuptureGenerationConfig.read_from_realisation(rough_ffp) == rough
+
+    drawn = {}
+    for name, realisation_ffp in (("smooth", smooth_ffp), ("rough", rough_ffp)):
+        rupture_path = tmp_path / f"{name}.toml"
+        generate_rupture.write_rupture_input(
+            realisation_ffp, tmp_path / f"{name}.geojson", rupture_path
+        )
+        _, drawn[name] = _draw(rupture_path)
+    assert tomllib.loads(rupture_path.read_text())["roughness"] == ROUGH
+    assert rupture_config.load(rupture_path).roughness == rupture_config.Roughness(
+        amplitude_ratio=0.005
+    )
+
+    # Same seed, so only the roughness differs: the subfaults move by tens of metres,
+    # and the slip drawn on them changes with them.
+    smooth_centres = drawn["smooth"]["ne"].geometry.centres
+    rough_centres = drawn["rough"]["ne"].geometry.centres
+    shift_km = np.linalg.norm(rough_centres - smooth_centres, axis=-1)
+    assert 0.0 < shift_km.max() < 1.0
+    assert not np.array_equal(drawn["rough"]["ne"].slip_m, drawn["smooth"]["ne"].slip_m)
+
+
+def test_source_roughness_passes_through(tmp_path: Path) -> None:
+    """A source's own `roughness` is its `[segments.<name>.roughness]`."""
+    rupture_generation = dataclasses.replace(
+        RuptureGenerationConfig.read_from_defaults(VERSION),
+        roughness=ROUGH,
+        segments={"ne": {"roughness": {"keep_depth": True}}},
+    )
+    rupture = _two_fault_rupture(rupture_generation)
+    assert rupture["roughness"] == ROUGH
+    assert rupture["segments"]["ne"]["roughness"] == {"keep_depth": True}
+    # The generator's reader starts the source's table from the global one.
+    rupture_path = tmp_path / "rupture.toml"
+    rupture_path.write_text(tomli_w.dumps(rupture))
+    loaded = rupture_config.load(rupture_path)
+    assert loaded.roughness == rupture_config.Roughness(amplitude_ratio=0.005)
+    assert loaded.segments["ne"].roughness == rupture_config.Roughness(
+        amplitude_ratio=0.005, keep_depth=True
+    )

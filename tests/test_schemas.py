@@ -261,3 +261,16 @@ def test_hf_schema_rejects_invalid_stress_drop_profile(profile: dict) -> None:
     hf["segments"] = {"fault": {"source": {"stress_drop_bars": profile}}}
     with pytest.raises(SchemaError):
         schemas.HF_CONFIG_SCHEMA.validate(hf)
+
+
+def test_rupture_generation_accepts_roughness() -> None:
+    """`roughness` is optional, and a source can give its own."""
+    assert "roughness" not in schemas.RUPTURE_GENERATION_SCHEMA.validate(
+        _rupture_generation()
+    )
+    rough = {"amplitude_ratio": 0.005}
+    validated = schemas.RUPTURE_GENERATION_SCHEMA.validate(
+        _rupture_generation(roughness=rough, segments={"a": {"roughness": rough}})
+    )
+    assert validated["roughness"] == rough
+    assert validated["segments"]["a"]["roughness"] == rough
