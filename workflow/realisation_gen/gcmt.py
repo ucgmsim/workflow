@@ -1,0 +1,441 @@
+"""Realisations from CMT solutions in the GeoNet and USGS catalogues."""
+
+import dataclasses
+import io
+import json
+from enum import StrEnum, auto
+from pathlib import Path
+from typing import TextIO
+
+import numpy as np
+import pandas as pd
+import pyproj
+import requests
+
+from qcore.uncertainties import distributions
+from source_modelling import (
+    focal_mechanism,
+    magnitude_scaling,
+    moment,
+)
+from source_modelling.community_fault_model import NodalPlane
+from workflow import crs as realisation_crs
+from workflow import region as realisation_region
+from workflow.defaults import DefaultsVersion
+from workflow.realisation_gen import common
+
+MOMENT_TENSOR_SOLUTION_URL = "https://raw.githubusercontent.com/GeoNet/data/main/moment-tensor/GeoNet_CMT_solutions.csv"
+NAN_PUBLIC_ID = "9999999"
+USGS_EVENT_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
+"""The USGS ComCat FDSN event service, queried for one event's detail GeoJSON."""
+CATALOGUE_TIMEOUT_S = 30.0
+"""How long to wait for a catalogue's web service, in seconds."""
+CLASSIFIER_FALLBACK_REGION = "global"
+"""The `source_modelling` region whose classifier is used for a realisation
+region that `source_modelling` has no data for."""
+
+
+class NodalPlaneChoice(StrEnum):
+    """Nodal plane choice for GCMT solutions."""
+
+    PLANE_1 = auto()
+    """First nodal plane."""
+    PLANE_2 = auto()
+    """Second nodal plane."""
+    MOST_LIKELY = auto()
+    """The most likely nodal plane estimated from the community fault model (see `source_modelling.focal_mechanism`)."""
+
+
+class Catalogue(StrEnum):
+    """The catalogue a CMT solution is read from."""
+
+    GEONET = auto()
+    """The GeoNet CMT solutions catalogue (New Zealand earthquakes only)."""
+    USGS = auto()
+    """The USGS ComCat event API (global): the event's preferred moment tensor."""
+
+
+@dataclasses.dataclass(frozen=True)
+class CMTSolution:
+    """A CMT solution, the same for every catalogue."""
+
+    latitude: float
+    """Centroid latitude."""
+    longitude: float
+    """Centroid longitude."""
+    centroid_depth: float
+    """Centroid depth (km)."""
+    moment: float
+    """Scalar seismic moment (N m)."""
+    nodal_planes: tuple[NodalPlane, NodalPlane]
+    """The two nodal planes."""
+
+    @property
+    def centroid(self) -> np.ndarray:
+        """The centroid as (lat, lon, depth in km)."""
+        return np.array([self.latitude, self.longitude, self.centroid_depth])
+
+
+def _get(url: str, failure: str, params: dict[str, str] | None = None) -> str:
+    """The body of a catalogue's response, with `CATALOGUE_TIMEOUT_S`.
+
+    Raises
+    ------
+    ValueError
+        If the response is not OK; its message is `failure` with the status
+        and the first line of the body.
+    """
+    response = requests.get(url, params=params, timeout=CATALOGUE_TIMEOUT_S)
+    if response.status_code != requests.codes.ok:
+        reason = response.text.strip().partition("\n")[0]
+        raise ValueError(f"{failure} (HTTP {response.status_code}: {reason}).")
+    return response.text
+
+
+def _geonet_solutions(solution_origin: Path | None) -> Path | TextIO:
+    """`solution_origin`, or the GeoNet CMT solutions file fetched from `MOMENT_TENSOR_SOLUTION_URL` if it is None."""
+    if solution_origin:
+        return solution_origin
+    return io.StringIO(
+        _get(
+            MOMENT_TENSOR_SOLUTION_URL,
+            "The GeoNet CMT solutions could not be fetched",
+        )
+    )
+
+
+def read_geonet_solution(event_id: str, solutions: Path | TextIO) -> CMTSolution:
+    """Read a CMT solution from a CSV in the format of the GeoNet CMT solutions file.
+
+    Parameters
+    ----------
+    event_id : str
+        The GeoNet public ID of the event.
+    solutions : Path | TextIO
+        The CSV, as a path or an open text handle.
+
+    Returns
+    -------
+    CMTSolution
+        The solution.
+
+    Raises
+    ------
+    ValueError
+        If the event is not in the solutions.
+    """
+    table = pd.read_csv(solutions, dtype={"PublicID": str})
+    table = table[table["PublicID"] != NAN_PUBLIC_ID].set_index("PublicID")
+
+    if event_id not in table.index:
+        raise ValueError(f"GCMT event ID {event_id} not found in the GCMT solutions.")
+    row = table.loc[event_id].to_dict()
+    return CMTSolution(
+        latitude=float(row["Latitude"]),
+        longitude=float(row["Longitude"]),
+        centroid_depth=float(row["CD"]),
+        moment=moment.dyne_cm_to_newton_metre(float(row["Mo"])),
+        nodal_planes=(
+            NodalPlane(float(row["strike1"]), float(row["dip1"]), float(row["rake1"])),
+            NodalPlane(float(row["strike2"]), float(row["dip2"]), float(row["rake2"])),
+        ),
+    )
+
+
+def _usgs_nodal_plane(properties: dict[str, str], index: int) -> NodalPlane:
+    """Read nodal plane 1 or 2 from the properties of a USGS moment tensor."""
+    prefix = f"nodal-plane-{index}"
+    # Some products name the rake "slip".
+    rake = properties.get(f"{prefix}-rake") or properties[f"{prefix}-slip"]
+    return NodalPlane(
+        float(properties[f"{prefix}-strike"]),
+        float(properties[f"{prefix}-dip"]),
+        float(rake),
+    )
+
+
+def _usgs_tensor(properties: dict[str, str]) -> list[float]:
+    """The tensor of a USGS moment tensor, as in `focal_mechanism.MOMENT_TENSOR_COMPONENTS`."""
+    return [
+        float(properties[f"tensor-{component}"])
+        for component in focal_mechanism.MOMENT_TENSOR_COMPONENTS
+    ]
+
+
+def _usgs_nodal_planes(properties: dict[str, str]) -> tuple[NodalPlane, NodalPlane]:
+    """The nodal planes of a USGS moment tensor: its own, or its tensor's.
+
+    Products from some regional networks give only the tensor.
+    """
+    if "nodal-plane-1-strike" in properties:
+        return _usgs_nodal_plane(properties, 1), _usgs_nodal_plane(properties, 2)
+    return focal_mechanism.nodal_planes_from_tensor(_usgs_tensor(properties))
+
+
+def usgs_solution_from_geojson(event: dict) -> CMTSolution:
+    """Read the preferred moment tensor of a USGS event.
+
+    The centroid is the moment tensor's own (``derived-*``), or the event's
+    hypocentre where the product has none. The nodal planes are the
+    product's own, or for a product that gives only the tensor, those of its
+    best double couple (see `focal_mechanism.nodal_planes_from_tensor`).
+
+    Parameters
+    ----------
+    event : dict
+        The event's detail GeoJSON from the USGS event service.
+
+    Returns
+    -------
+    CMTSolution
+        The solution.
+
+    Raises
+    ------
+    ValueError
+        If the event has no moment tensor, or its preferred moment tensor has
+        no nodal planes or scalar moment.
+    """
+    event_id = event["id"]
+    moment_tensors = event["properties"].get("products", {}).get("moment-tensor", [])
+    if not moment_tensors:
+        raise ValueError(f"The USGS event {event_id} has no moment tensor.")
+    # ComCat lists the products of a type with the preferred one first.
+    product = moment_tensors[0]
+    properties = product["properties"]
+    try:
+        nodal_planes = _usgs_nodal_planes(properties)
+        scalar_moment = float(properties["scalar-moment"])
+    except KeyError as error:
+        raise ValueError(
+            f"The preferred moment tensor of the USGS event {event_id}"
+            f" ({product['code']}) has no {error}."
+        ) from error
+    longitude, latitude, depth = event["geometry"]["coordinates"]
+    return CMTSolution(
+        latitude=float(properties.get("derived-latitude", latitude)),
+        longitude=float(properties.get("derived-longitude", longitude)),
+        centroid_depth=float(properties.get("derived-depth", depth)),
+        moment=scalar_moment,
+        nodal_planes=nodal_planes,
+    )
+
+
+def fetch_usgs_solution(event_id: str) -> CMTSolution:
+    """Fetch the preferred moment tensor of an event from the USGS event service.
+
+    Parameters
+    ----------
+    event_id : str
+        The USGS event ID, such as ``us20003k7a``.
+
+    Returns
+    -------
+    CMTSolution
+        The solution (see `usgs_solution_from_geojson`).
+
+    Raises
+    ------
+    ValueError
+        If the service does not return the event, or the event has no usable
+        moment tensor.
+    """
+    # 404 for an unknown event, 409 for one merged into another or deleted.
+    body = _get(
+        USGS_EVENT_URL,
+        f"The USGS event service has no event {event_id}",
+        params={"eventid": event_id, "format": "geojson"},
+    )
+    return usgs_solution_from_geojson(json.loads(body))
+
+
+class CatalogueEventError(ValueError):
+    """The event is not in the catalogue, or the catalogue cannot be read."""
+
+
+class SamplingStrategy(StrEnum):
+    """Sampling strategy for hypocentre location."""
+
+    AVERAGE = auto()
+    """Average of the distribution."""
+    RANDOM = auto()
+    """Random sample from the distribution."""
+    CENTROID = auto()
+    """Use the solution centroid."""
+
+
+class SourceType(StrEnum):
+    """Source type for GCMT solutions."""
+
+    FINITE_FAULT = "finite-fault"
+    """Use a finite fault plane."""
+    POINT_SOURCE = "point-source"
+    """Use a point source approximation."""
+
+
+def write_gcmt_realisation(
+    event_id: str,
+    defaults_version: DefaultsVersion,
+    realisation_ffp: Path,
+    source_type: SourceType,
+    hypocentre_strategy: SamplingStrategy = SamplingStrategy.CENTROID,
+    shypo: float | None = None,
+    dhypo: float | None = None,
+    lat_hypo: float | None = None,
+    lon_hypo: float | None = None,
+    scaling_relation: magnitude_scaling.ScalingRelation | None = None,
+    nodal_plane: NodalPlaneChoice = NodalPlaneChoice.MOST_LIKELY,
+    tectonic_type: focal_mechanism.TectonicType | None = None,
+    catalogue: Catalogue = Catalogue.GEONET,
+    solution_origin: Path | None = None,
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS,
+    region: str = realisation_region.DEFAULT_REGION,
+) -> None:
+    """Write a realisation from a CMT solution in a catalogue.
+
+    Parameters
+    ----------
+    event_id : str
+        The event ID in the catalogue, such as ``2016p858000`` (GeoNet) or
+        ``us20003k7a`` (USGS).
+    defaults_version : DefaultsVersion
+        Scientific defaults to use (determines simulation resolution among many other things).
+    realisation_ffp : Path
+        Path to output realisation.
+    source_type : SourceType
+        The type of source to generate. FINITE_FAULT creates a finite fault plane,
+        POINT_SOURCE creates a point source approximation.
+    hypocentre_strategy : SamplingStrategy
+        Sampling strategy for the hypocentre strike and dip coordinates.
+    shypo : float, optional
+        The initial hypocentre strike coordinate (0 - 1). Must be given with dhypo. Distribution is truncated normal with mean 0.5 and standard deviation 0.25.
+    dhypo : float, optional
+        The initial hypocentre down-dip coordinate (0 - 1). Must be given with shypo. Distribution is truncated Weibull.
+    lat_hypo : float, optional
+        The latitude coordinate of the hypocentre. Must be given with lon_hypo. Conflicts with shypo and dhypo.
+    lon_hypo : float, optional
+        The longitude coordinate of the hypocentre. Must be given with lat_hypo. Conflicts with shypo and dhypo.
+    scaling_relation : magnitude_scaling.ScalingRelation, optional
+        The magnitude scaling relation from source modelling to use.
+        Defaults to the tectonic type's in `SCALING_RELATIONS`.
+    nodal_plane : NodalPlaneChoice
+        The nodal plane to use. Most likely will use the region's fault model to
+        choose a nodal plane that agrees with the tectonic fabric.
+        Defaults to `MOST_LIKELY`.
+    tectonic_type : focal_mechanism.TectonicType | None
+        The tectonic type used to select the empirical ground motion models,
+        the scaling relation and the source's own defaults.
+        If not provided, it is classified from the solution by the region's
+        classifier (see `source_modelling.focal_mechanism`).
+    catalogue : Catalogue
+        The catalogue to read the solution from: ``geonet`` (the default) or
+        ``usgs``, the preferred moment tensor of the USGS event.
+    solution_origin : Path | None
+        If provided, use a supplied CSV of CMT solutions to lookup geometry.
+        Must follow the format of the Geonet CMT solutions file. Only with the
+        ``geonet`` catalogue.
+    crs : pyproj.CRS
+        The projected CRS the realisation is in (an authority code such as
+        ``EPSG:32719``, a PROJ string or WKT). Defaults to EPSG:2193 (NZTM2000),
+        for New Zealand. It must cover the source without distorting lengths
+        by more than 1%; the error names a UTM zone that does.
+    region : str
+        The region of the realisation, a `region_geo` key: ``nz`` (New
+        Zealand, the default), ``global`` (a coarse coastline for anywhere
+        else) or a region registered with `region_geo.register_region`. Its
+        land mask bounds the domain and its back-arc polygon locates back-arc
+        stations. The nodal plane and the tectonic type come from the
+        `source_modelling` classifier of the same region, or of its ``global``
+        region (the GEM Global Active Faults Database) for a region that
+        `source_modelling` has no data for.
+
+    Raises
+    ------
+    ValueError
+        If the hypocentre options are an invalid combination, or if
+        `solution_origin` is given with a catalogue other than geonet.
+    CatalogueEventError
+        (A `ValueError`.) If the event is not in the catalogue, or the
+        catalogue cannot be read.
+    """
+    if (shypo is not None or dhypo is not None) and (
+        lat_hypo is not None or lon_hypo is not None
+    ):
+        raise ValueError(
+            "The options shypo and dhypo are mutually exclusive with lat_hypo and lon_hypo."
+        )
+    if (shypo is None) != (dhypo is None):
+        raise ValueError("The options shypo and dhypo must be given together.")
+    if (lat_hypo is None) != (lon_hypo is None):
+        raise ValueError("The options lat_hypo and lon_hypo must be given together.")
+
+    if solution_origin and catalogue != Catalogue.GEONET:
+        raise ValueError("The option solution_origin is only for the geonet catalogue.")
+
+    try:
+        match catalogue:
+            case Catalogue.GEONET:
+                solution = read_geonet_solution(
+                    event_id, _geonet_solutions(solution_origin)
+                )
+            case Catalogue.USGS:
+                solution = fetch_usgs_solution(event_id)
+    except ValueError as error:
+        raise CatalogueEventError(str(error)) from error
+
+    magnitude = moment.moment_to_magnitude(solution.moment, bold_m=True)
+    centroid = solution.centroid
+    classifier = focal_mechanism.CMTClassifier.load(
+        region, fallback=CLASSIFIER_FALLBACK_REGION
+    )
+
+    match nodal_plane:
+        case NodalPlaneChoice.PLANE_1:
+            selected_nodal_plane = solution.nodal_planes[0]
+        case NodalPlaneChoice.PLANE_2:
+            selected_nodal_plane = solution.nodal_planes[1]
+        case NodalPlaneChoice.MOST_LIKELY:
+            selected_nodal_plane = classifier.most_likely_nodal_plane(
+                centroid, *solution.nodal_planes
+            )
+
+    if tectonic_type is None:
+        tectonic_type = classifier.tectonic_type(centroid, *solution.nodal_planes)
+
+    hypocentre = None
+    hypocentre_lat_lon = None
+    if lat_hypo is not None and lon_hypo is not None:
+        hypocentre_lat_lon = np.array([lat_hypo, lon_hypo])
+    elif shypo is not None and dhypo is not None:
+        hypocentre = np.array([shypo, dhypo])
+    elif hypocentre_strategy == SamplingStrategy.AVERAGE:
+        hypocentre = np.array(
+            [
+                1 / 2,
+                distributions.truncated_weibull_expected_value(1),
+            ]
+        )
+    elif hypocentre_strategy == SamplingStrategy.RANDOM:
+        hypocentre = np.array(
+            [
+                distributions.truncated_normal(1 / 2, 1 / 4),
+                distributions.truncated_weibull(1),
+            ]
+        )
+
+    common.write_centroid_source_realisation(
+        realisation_ffp,
+        name=event_id,
+        tag=catalogue,
+        region=region,
+        defaults_version=defaults_version,
+        crs=crs,
+        centroid=centroid,
+        magnitude=magnitude,
+        nodal_plane=selected_nodal_plane,
+        tectonic_type=tectonic_type,
+        scaling_relation=scaling_relation,
+        point_source=source_type == SourceType.POINT_SOURCE,
+        hypocentre=hypocentre,
+        hypocentre_lat_lon=hypocentre_lat_lon,
+    )

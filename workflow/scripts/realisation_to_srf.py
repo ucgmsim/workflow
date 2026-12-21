@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """SRF Generation.
 
 Description
@@ -21,7 +20,7 @@ Outputs
 
 Environment
 -----------
-Can be run in the cybershake container. Can also be run from your own computer using the `realisation-to-srf` command which is installed after running `pip install workflow@git+https://github.com/ucgmsim/workflow`. If you are executing on your own computer you also need to specify the work directory (with the `--work-directory` flag), a 1D velocity model (`--velocity-model-ffp`), and the path to a genslip binary (`--genslip-path`).
+Can be run in the cybershake container. Can also be run from your own computer using the `realisation-to-srf` command which is installed after running `pip install ucgmsim-workflow@git+https://github.com/ucgmsim/workflow`. If you are executing on your own computer you also need to specify the work directory (with the `--work-directory` flag), a 1D velocity model (`--velocity-model-ffp`), and the path to a genslip binary (`--genslip-path`).
 
 Usage
 -----
@@ -53,16 +52,17 @@ import scipy as sp
 import typer
 from scipy.sparse import csr_array
 
-from qcore import cli, coordinates
+from qcore import cli
+from source_modelling import crs as source_crs
 from source_modelling import gsf, moment, rupture_propagation, srf
 from source_modelling.sources import Fault, IsSource, Point
+from workflow import crs as realisation_crs
 from workflow import log_utils, realisations, utils
 from workflow.log_utils import log_call
 from workflow.realisations import (
     Magnitudes,
     Rakes,
     RealisationMetadata,
-    Resolution,
     RupturePropagationConfig,
     RuptureVelocity,
     Seeds,
@@ -231,6 +231,8 @@ def stitch_srf_files(
     )
 
     srf_file_map: dict[str, srf.SrfFile] = {}
+    # Jump distances are straight lines in the faults' CRS, the realisation's.
+    crs = source_crs.check_same_crs(*faults.values())
 
     def compute_rupture_delay(
         tinit: float, parent_coordinates: np.ndarray, child_coordinates: np.ndarray
@@ -257,9 +259,7 @@ def stitch_srf_files(
             The delay for the child SRF.
         """
         jump_distance_km = (
-            coordinates.distance_between_wgs_depth_coordinates(
-                parent_coordinates, child_coordinates
-            )
+            realisation_crs.distance_m(child_coordinates, parent_coordinates, crs)
             / 1000
         )
         # TODO: Add exponential random variable here to perturb the jump delay.
@@ -278,7 +278,7 @@ def stitch_srf_files(
             fault_name
         )
         fault_srf_path = output_directory / "srf" / f"{normalise_name(fault_name)}.srf"
-        fault_srf = srf.read_srf(fault_srf_path)
+        fault_srf = srf.read_srf(fault_srf_path, crs=crs)
 
         if parent_fault_name:
             jump_point = rupture_propagation_config.jump_points[fault_name]
@@ -302,10 +302,11 @@ def stitch_srf_files(
 
             jump_index = int(
                 np.argmin(
-                    coordinates.distance_between_wgs_depth_coordinates(
+                    realisation_crs.distance_m(
                         parent_srf.points[["lat", "lon", "dep"]].to_numpy()
                         * np.array([1, 1, 1000]),
                         parent_coordinates,
+                        crs,
                     )
                 )
             )
@@ -353,6 +354,7 @@ def stitch_srf_files(
         header=pd.concat([fault_srf.header for fault_srf in srf_file_map.values()]),
         points=pd.concat([fault_srf.points for fault_srf in srf_file_map.values()]),
         slipt1_array=combined_slipt_array,
+        crs=crs,
     )
 
     # Write the combined SRF file
@@ -365,8 +367,6 @@ def stitch_srf_files(
 class SRFRealisationContext:
     """Realisation configuration for the entire SRF generation process."""
 
-    resolution: Resolution
-    """The spatial/temporal resolution"""
     source_config: SourceConfig
     """The sources to generate"""
     rupture_propagation_config: RupturePropagationConfig
@@ -397,17 +397,17 @@ class SRFEnvironmentContext:
     """Random seeds to apply for reproducibility"""
 
     @property
-    def srf_directory(self) -> Path:  # numpydoc ignore=RT01
+    def srf_directory(self) -> Path:
         """Path: the directory to write component SRF files."""
         return self.work_directory / "srf"
 
     @property
-    def gsf_directory(self) -> Path:  # numpydoc ignore=RT01
+    def gsf_directory(self) -> Path:
         """Path: the directory to write geometry definition files."""
         return self.work_directory / "gsf"
 
     @property
-    def velocity_model_path(self) -> Path:  # numpydoc ignore=RT01
+    def velocity_model_path(self) -> Path:
         """Path: the directory to write the 1D velocity model to."""
         return self.work_directory / "velocity_model"
 
@@ -487,7 +487,7 @@ def _build_genslip_command(
     if rupture_velocity.rvfrac_slip_sig is not None:
         cmd.append(f"rvfrac_slip_sig={rupture_velocity.rvfrac_slip_sig}")
 
-    skipped_fields = {"point_source_params"}
+    skipped_fields = {"point_source_params", "dt"}
     for field in dataclasses.fields(srf_config):
         key = field.name
         value = getattr(srf_config, key)
@@ -529,7 +529,7 @@ def generate_fault_srf(
     if isinstance(fault, Point):
         generate_point_source_srf(name, params, environment)
         # Return None here as no other code in this function should be run if generating a point source SRF.
-        return None
+        return
 
     resolution = params.srf_config.resolution
 
@@ -564,7 +564,7 @@ def generate_fault_srf(
         shypo=genslip_hypocentre_coords[0],
         dhypo=genslip_hypocentre_coords[1],
         magnitude=params.magnitudes.magnitudes[name],
-        dt=params.resolution.dt,
+        dt=params.srf_config.dt,
         srf_config=params.srf_config,
         rupture_velocity=params.rupture_velocity,
     )
@@ -580,7 +580,7 @@ def generate_fault_srf(
         except subprocess.CalledProcessError as e:
             logger.error(
                 "failed",
-                exception=e.output.decode("utf-8"),
+                exception=e.output.decode("utf-8") if e.output else None,
                 code=e.returncode,
                 stderr=e.stderr.decode("utf-8"),
             )
@@ -714,7 +714,7 @@ def generate_point_source_srf(
 
     fault = params.source_config.source_geometries[name]
 
-    resolution = params.resolution.resolution
+    resolution = params.srf_config.resolution
 
     # Get magnitude and convert to seismic moment
     magnitude = params.magnitudes.magnitudes[name]
@@ -754,7 +754,7 @@ def generate_point_source_srf(
         f"outfile={environment.srf_directory / (normalise_name(name) + '.srf')}",
         "outbin=0",
         f"stype={params.srf_config.point_source_params.stype}",
-        f"dt={params.resolution.dt}",
+        f"dt={params.srf_config.dt}",
         "plane_header=1",
         f"risetime={params.srf_config.point_source_params.risetime}",
         f"risetimefac={params.srf_config.point_source_params.risetimefac}",
@@ -775,7 +775,7 @@ def generate_point_source_srf(
     except subprocess.CalledProcessError as e:
         logger.error(
             "failed",
-            exception=e.output.decode("utf-8"),
+            exception=e.output.decode("utf-8") if e.output else None,
             code=e.returncode,
             stderr=e.stderr.decode("utf-8"),
         )
@@ -851,15 +851,11 @@ def generate_srf(
     rakes = Rakes.read_from_realisation(realisation_ffp)
     magnitudes = Magnitudes.read_from_realisation(realisation_ffp)
     source_config = SourceConfig.read_from_realisation(realisation_ffp)
-    resolution = Resolution.read_from_realisation_or_defaults(
-        realisation_ffp, metadata.defaults_version
-    )
     rupture_velocity = RuptureVelocity.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
 
     params = SRFRealisationContext(
-        resolution=resolution,
         source_config=source_config,
         rupture_propagation_config=rupture_propagation,
         magnitudes=magnitudes,
@@ -891,7 +887,7 @@ def generate_srf(
             srf_name,
         )
     else:
-        source_name = list(source_config.source_geometries)[0]
+        source_name = next(iter(source_config.source_geometries))
         input_srf_path = work_directory / "srf" / f"{normalise_name(source_name)}.srf"
         output_srf_path = work_directory / f"{srf_name}.srf"
         shutil.move(input_srf_path, output_srf_path)

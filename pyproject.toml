@@ -3,40 +3,52 @@ requires = ["setuptools", "setuptools-scm"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "workflow"
+name = "ucgmsim-workflow"
 authors = [{ name = "QuakeCoRE" }]
 description = "Next generation workflow powered by cylc."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dynamic = ["version"]
 dependencies = [
   # UCGMSim Dependencies
-  "im-calculation>=2025.12.5",
-  "velocity-modelling>=2026.2.1",
-  "nshmdb>=2025.12.1",
-  "oq_wrapper>=2025.12.3",
-  "qcore-utils>=2025.12.2",
-  "source_modelling>=2026.07.2",
+  "im-calculation>=2026.12.2",
+  "velocity-modelling>=2026.10.2",
+  "nshmdb>=2026.12.3",
+  "ucgmsim-gmm>=2026.11.1",
+  "qcore-utils[cli]>=2026.10.1",
+  "hf-simulation>=2026.12.1",
+  "site-calculation>=2026.12.1",
+  "source_modelling>=2026.12.3",
+  "nzcvm>=2026.12.4",
+  "rupture-generator>=2026.12.2",
+  "region-geo>=2026.12.2",
+  # HACK: Required to stop ucgmsim-imdb throwing errors
+  "duckdb<2",
+  "ucgmsim-imdb>=2026.10.1",
+  "ucgmsim-srf>=2026.10.2",
   # Data Formats
-  "dask",
   "flacarray",
-  "geopandas",
   "h5py",
   "pandas[parquet, hdf5]",
   "pyyaml",
+  "tomli-w",               # Writing the rupture generator's config
   "xarray[io]",
   # Numerics
+  "dask",
   "numpy",
+  "pyproj",
   "scipy",
   "shapely",
   # CLI
+  "questionary>=2.1.1",
   "tqdm",
   "typer",
   # Misc.
-  "requests",  # For gcmt-to-realisation
-  "schema",    # For loading realisations
-  "structlog", # Logging.
-  "psutil",    # To get the CPU affinity for jobs
+  "schema",        # For loading realisations
+  "structlog",     # Logging.
+  "psutil",        # To get the CPU affinity for jobs
+  "requests",      # For realisation-gen gcmt --catalogue usgs
+  "h5py>=3.15.1",
   "parse>=1.21.0",
   "rich>=14.3.2",
 ]
@@ -45,17 +57,30 @@ dependencies = [
 test = [
   "pytest>=6.0.0",            # required for the tool.pytest section
   "hypothesis[numpy]>=6.0.0",
+  "pytest-cov",               # CI runs pytest --cov
+  "coverage[toml]",           # CI runs coverage report/html
 ]
-types = ["pandas-stubs", "types-geopandas", "types-requests", "scipy-stubs"]
-dev = ["ruff", "deptry", "ty", "numpydoc"]
+types = ["pandas-stubs", "types-geopandas", "scipy-stubs"]
+dev = ["ruff>=0.16.5", "deptry", "ty>=0.0.75", "npdlint"]
+
+[tool.uv]
+# numcodecs (<=0.17.1) parses the zfpy version with int() on each dot-separated
+# part, so `import numcodecs` (and hence zarr) crashes on zfpy 1.0.1.post0.
+# zfpy arrives transitively via nzcvm. Drop once numcodecs parses versions properly.
+constraint-dependencies = ["zfpy!=1.0.1.post0"]
+
+[tool.ty.src]
+# Generated/dynamic schema definitions that ty cannot usefully analyse.
+exclude = ["workflow/schemas.py", ".claude"]
 
 [tool.deptry]
-pep621_dev_dependency_groups = ["test", "dev", "types"]
+optional_dependencies_dev_groups = ["test", "dev", "types"]
+per_rule_ignores = { DEP002 = ["duckdb"] }
 
 [project.scripts]
-nshm2022-to-realisation = "workflow.scripts.nshm2022_to_realisation:app"
-gcmt-to-realisation = "workflow.scripts.gcmt_to_realisation:app"
+realisation-gen = "workflow.scripts.realisation_gen:app"
 realisation-to-srf = "workflow.scripts.realisation_to_srf:app"
+generate-rupture = "workflow.scripts.generate_rupture:app"
 generate-domain = "workflow.scripts.generate_domain:app"
 generate-velocity-model = "workflow.scripts.generate_velocity_model:app"
 convert-vm-hdf5-to-emod3d = "workflow.scripts.convert_vm_hdf5_to_emod3d:app"
@@ -63,6 +88,7 @@ generate-station-coordinates = "workflow.scripts.generate_station_coordinates:ap
 generate-model-coordinates = "workflow.scripts.generate_model_coordinates:app"
 generate-rupture-propagation = "workflow.scripts.generate_rupture_propagation:app"
 copy-domain-parameters = "workflow.scripts.copy_velocity_model_parameters:app"
+srf-to-hdf5 = "workflow.scripts.srf_to_hdf5:app"
 create-e3d-par = "workflow.scripts.create_e3d_par:app"
 generate-stoch = "workflow.scripts.generate_stoch:app"
 merge-ts = "workflow.scripts.merge_ts:app"
@@ -70,12 +96,19 @@ hf-sim = "workflow.scripts.hf_sim:app"
 bb-sim = "workflow.scripts.bb_sim:app"
 compress-waveform = "workflow.scripts.compress_waveform:app"
 im-calc = "workflow.scripts.im_calc:app"
+create-imdb = "workflow.scripts.create_imdb:app"
 check-srf = "workflow.scripts.check_srf:app"
 check-domain = "workflow.scripts.check_domain:app"
-gcmt-auto-simulate = "workflow.scripts.gcmt_auto_simulate:app"
 import-realisation = "workflow.scripts.import_realisation:app"
 lf-to-xarray = "workflow.scripts.lf_to_xarray:app"
 migrate = "workflow.scripts.migrate:app"
+copy-realisation-configs = "workflow.scripts.migrate:copy_app"
+clone-realisations = "workflow.scripts.migrate:clone_app"
+validate-sfile = "workflow.scripts.validate_sfile:app"
+create-nzvm-input = "workflow.scripts.nzvm_input_template:app"
+create-sw4-input = "workflow.scripts.sw4_template:app"
+extract-subset = "workflow.scripts.extract_subset:app"
+extract-site-profiles = "workflow.scripts.extract_site_profiles:app"
 
 [tool.setuptools.package-dir]
 workflow = "workflow"
@@ -124,14 +157,19 @@ convention = "numpy"
 [tool.ruff.lint.isort]
 known-first-party = [
   "source_modelling",
+  "hf_simulation",
+  "rupture_generator",
   "workflow",
   "pygmt_helper",
   "qcore",
-  "empirical",
+  "gm_models",
   "nshmdb",
   "IM",
   "mera",
   "velocity_modelling",
+  "site_calculation",
+  "imdb",
+  "region_geo",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -143,8 +181,9 @@ known-first-party = [
 [tool.coverage.run]
 omit = ["workflow/scripts/*.py"]
 
-[tool.numpydoc_validation]
-checks = [
+[tool.npdlint]
+include = ["workflow"]
+select = [
   "GL05",
   "GL08",
   "GL10",
@@ -160,9 +199,23 @@ checks = [
   "RT03",
   "RT04",
   "YD01",
+  "NQ",
 ]
 # remember to use single quotes for regex in TOML
-exclude = [ # don't report on objects that match any of these regex
+exclude-object-patterns = [ # don't report on objects that match any of these regex
   '\.undocumented_method$',
   '\.__repr__$',
 ]
+property-form = "type-line"
+
+[[tool.npdlint.scope]]
+match = { nested = true }
+extend-ignore = ["GL08"]
+
+[[tool.npdlint.scope]]
+match = { overload = true }
+extend-ignore = ["GL08"]
+
+[[tool.npdlint.scope]]
+match = { private = true }
+skip = true

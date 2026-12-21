@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Merge EMOD3D Timeslices.
 
 Description
@@ -15,7 +14,7 @@ Outputs
 
 Environment
 -----------
-Can be run in the cybershake container. Can also be run from your own computer using the `merge-ts` command which is installed after running `pip install workflow@git+https://github.com/ucgmsim/workflow`.
+Can be run in the cybershake container. Can also be run from your own computer using the `merge-ts` command which is installed after running `pip install ucgmsim-workflow@git+https://github.com/ucgmsim/workflow`.
 
 Usage
 -----
@@ -345,9 +344,9 @@ def quantise_array(waveform_data: WaveformArray, scale: float) -> QuantisedArray
     scaled = waveform_data / scale
     bounds = np.iinfo(np.uint16)
     max_bound = bounds.max
-    np.nan_to_num(scaled, nan=max_bound, copy=False)
     np.clip(scaled, 0, max_bound - 1, out=scaled)
     np.round(scaled, out=scaled)
+    np.nan_to_num(scaled, nan=max_bound, copy=False)
     return scaled.astype(np.uint16)
 
 

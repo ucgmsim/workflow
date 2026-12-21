@@ -6,6 +6,16 @@ done directly with the schema. More complicated input checking (for
 example, that the rupture propagation defines a tree with one root
 node) should be done outside this module. This is to avoid having this
 module become an "everything" module.
+
+The file keeps every position in latitude and longitude. The sections with
+projected geometry, the sources (`SourceConfig`) and the domain
+(`DomainParameters`), each name the projected CRS they are projected into in
+their own `crs` key, EPSG:2193 (NZTM2000) when it is absent (see
+`workflow.crs`). The stages that combine them check that they agree.
+
+A realisation also has one region, `RealisationMetadata.region` (``nz`` for New
+Zealand, the default; see `workflow.region`), whose land the domain reaches
+over and whose back-arc polygon locates back-arc stations.
 """
 
 import dataclasses
@@ -15,37 +25,49 @@ import random
 import struct
 import sys
 from abc import ABC
+from collections.abc import Iterable, Sequence
 from importlib import metadata
 from pathlib import Path
-from typing import Any, ClassVar, Literal, Self, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+import pyproj
+from nzcvm.coordinates import Coordinate
 from schema import Schema
 
+from gm_models.constants import TectType
 from IM import im_calculation
+from site_calculation.backarc import BackarcModel
+from source_modelling import crs as source_crs
 from source_modelling import moment, sources
 from source_modelling.magnitude_scaling import BoldM
 from source_modelling.rupture_propagation import JumpPair
 from source_modelling.sources import IsSource
-from velocity_modelling.bounding_box import BoundingBox
-from workflow import defaults, schemas
+from workflow import crs as realisation_crs
+from workflow import defaults, schemas, utils
+from workflow import region as realisation_region
+from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
+
+if TYPE_CHECKING:
+    from nzcvm.config.grids.terrain import Decay
+    from nzcvm.config.layers import LayerConfig
 
 
 def to_name_coordinate_dictionary(
     coordinate_array: npt.NDArray[np.float64],
-    coordinate_names: list[str] = ["latitude", "longitude", "depth"],
-) -> Union[dict[str, float], list[dict[str, float]]]:
+    coordinate_names: Sequence[str] = ("latitude", "longitude", "depth"),
+) -> dict[str, float] | list[dict[str, float]]:
     """Convert an array of coordinates values into a (list of) dictionaries tagged with coordinate names.
 
     Parameters
     ----------
     coordinate_array : np.ndarray
         The array of values. Should have shape (k,), (m, k) where k is at most the length of `coordinate_names`.
-    coordinate_names : list[str]
-        The names of the coordinates. Defaults to ['latitude', 'longitude', 'depth'].
+    coordinate_names : Sequence[str]
+        The names of the coordinates. Defaults to ('latitude', 'longitude', 'depth').
 
     Returns
     -------
@@ -75,7 +97,28 @@ def to_name_coordinate_dictionary(
 class RealisationParseError(Exception):
     """Realisation JSON parse error."""
 
-    pass
+
+def path_serialiser(obj: Any) -> str:
+    """Serialise `Path` values, which `json` does not handle natively.
+
+    Parameters
+    ----------
+    obj : Any
+        The object `json` could not serialise.
+
+    Returns
+    -------
+    str
+        The string form of `obj`.
+
+    Raises
+    ------
+    TypeError
+        If `obj` is not a `Path`.
+    """
+    if isinstance(obj, Path):
+        return str(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
 @dataclasses.dataclass
@@ -97,6 +140,22 @@ class RealisationConfiguration(ABC):
             Dictionary representation of the object.
         """
         return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, config: Any) -> Self:
+        """Load configuration from its dictionary form, validating it against the schema.
+
+        Parameters
+        ----------
+        config : Any
+            The configuration section, as stored in a realisation.
+
+        Returns
+        -------
+        RealisationConfiguration
+            The validated configuration.
+        """
+        return cls(**cls._schema.validate(config))
 
     @classmethod
     def read_from_realisation(cls, realisation_ffp: Path | str) -> Self:
@@ -128,7 +187,7 @@ class RealisationConfiguration(ABC):
                 raise RealisationParseError(
                     f"No {cls._config_key} in realisation configuration"
                 )
-        return cls(**cls._schema.validate(realisation_config[cls._config_key]))
+        return cls.from_dict(realisation_config[cls._config_key])
 
     @classmethod
     def read_from_defaults(cls, defaults_version: DefaultsVersion) -> Self:
@@ -157,7 +216,7 @@ class RealisationConfiguration(ABC):
             raise RealisationParseError(
                 f"No {cls._config_key} in defaults configuration"
             )
-        return cls(**cls._schema.validate(default_config[cls._config_key]))
+        return cls.from_dict(default_config[cls._config_key])
 
     @classmethod
     def read_from_realisation_or_defaults(
@@ -221,7 +280,129 @@ class RealisationConfiguration(ABC):
                 realisation_configuration = json.load(realisation_file_handle)
         realisation_configuration.update({self._config_key: self.to_dict()})
         with open(realisation_ffp, "w", encoding="utf-8") as realisation_file_handle:
-            json.dump(realisation_configuration, realisation_file_handle, indent=4)
+            json.dump(
+                realisation_configuration,
+                realisation_file_handle,
+                indent=4,
+                default=path_serialiser,
+            )
+
+
+@dataclasses.dataclass
+class PerSourceConfiguration(RealisationConfiguration):
+    """A section whose values can differ between the realisation's sources.
+
+    The section's own values hold for every source, except where `segments` gives a
+    source a table of its own. The name and the merge are the rupture generator's
+    `[segments.<name>]`: each table a segment gives replaces the keys it gives of the
+    section's table of the same name, so a value that is itself a table, such as a depth
+    profile, is replaced whole.
+    """
+
+    segments: dict[str, dict[str, Any]] = dataclasses.field(
+        default_factory=dict, kw_only=True
+    )
+    """Each source's own values, by source name, over the section's."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the object to a dictionary representation.
+
+        `segments` is left out when empty, so realisations written before it existed
+        read and write unchanged.
+
+        Returns
+        -------
+        dict
+            Dictionary representation of the object.
+        """
+        config_dict = dataclasses.asdict(self)
+        # Last, after the section's own values that it overrides.
+        if segments := config_dict.pop("segments"):
+            config_dict["segments"] = segments
+        return config_dict
+
+    def for_sources(self, names: Iterable[str]) -> dict[str, Self]:
+        """Resolve the section's values for each source.
+
+        Parameters
+        ----------
+        names : Iterable[str]
+            The realisation's source names.
+
+        Returns
+        -------
+        dict[str, Self]
+            Each source's values, by name, without segments.
+
+        Raises
+        ------
+        ValueError
+            If a segment names no source in `names`.
+        """
+        names = list(names)
+        unknown = sorted(set(self.segments) - set(names))
+        if unknown:
+            raise ValueError(f"{self._config_key}.segments: {unknown} are not sources")
+        section = self.to_dict()
+        section.pop("segments", None)
+        return {
+            name: self.from_dict(
+                section
+                | {
+                    # A table the section leaves out, as `to_dict` drops an empty one,
+                    # is the segment's alone.
+                    key: section.get(key, {}) | table
+                    if isinstance(table, dict)
+                    else table
+                    for key, table in self.segments.get(name, {}).items()
+                }
+            )
+            for name in names
+        }
+
+
+def agreed[C: RealisationConfiguration](configs: dict[str, C]) -> C:
+    """The one configuration every source resolves to, for a stage that takes it once.
+
+    Parameters
+    ----------
+    configs : dict[str, RealisationConfiguration]
+        Each source's configuration, by name, as `PerSourceConfiguration.for_sources`
+        resolves them.
+
+    Returns
+    -------
+    RealisationConfiguration
+        The configuration every source shares.
+
+    Raises
+    ------
+    ValueError
+        If the sources' configurations differ, naming them and the values they differ
+        in.
+    """
+    first = next(iter(configs.values()))
+    tables = {name: config.to_dict() for name, config in configs.items()}
+    reference = first.to_dict()
+    differing = sorted(
+        {
+            key
+            for table in tables.values()
+            for key, value in table.items()
+            if value != reference[key]
+        }
+    )
+    if differing:
+        values = "; ".join(
+            f"{name}: { {key: table[key] for key in differing} }"
+            for name, table in tables.items()
+        )
+        raise ValueError(
+            f"The sources' {first._config_key} differ in {differing}, which this stage "
+            f"takes once for the whole event. {values}"
+        )
+    return first
 
 
 @dataclasses.dataclass
@@ -235,7 +416,7 @@ class Resolution(RealisationConfiguration):
     """Simulation spatial resolution."""
 
     @property
-    def dt(self) -> float:  # numpydoc ignore=RT01
+    def dt(self) -> float:
         """float: Simulation temporal resolution."""
         return self.resolution / 20
 
@@ -259,9 +440,7 @@ class Seeds(RealisationConfiguration):
     """HF seed."""
 
     @classmethod
-    def read_from_realisation_or_random(
-        cls, realisation_ffp: Path
-    ) -> Self:  # *args is to maintain compat with superclass (remove this and see the error in mypy).
+    def read_from_realisation_or_random(cls, realisation_ffp: Path | str) -> Self:
         """Read seeds configuration from a realisation file or generate random seeds if not present.
 
         This method attempts to read the seeds configuration from the specified
@@ -271,7 +450,7 @@ class Seeds(RealisationConfiguration):
 
         Parameters
         ----------
-        realisation_ffp : Path
+        realisation_ffp : Path-like
             The realisation filepath to read from.
 
         Returns
@@ -283,9 +462,9 @@ class Seeds(RealisationConfiguration):
 
         Raises
         ------
-        RealisationParseError
-            If the key in `cls._config_key` is not present in the realisation or
-            scientific defaults configuration.
+        schema.SchemaError
+            If the realisation contains a seeds configuration that does not
+            match the seeds schema.
         """
         try:
             return cls.read_from_realisation(realisation_ffp)
@@ -328,7 +507,27 @@ class SourceConfig(RealisationConfiguration):
     _schema: ClassVar[Schema] = schemas.SOURCE_SCHEMA
 
     source_geometries: dict[str, IsSource]
-    """Dictionary mapping source names to their definitions."""
+    """Dictionary mapping source names to their definitions, in `crs`."""
+    crs: pyproj.CRS = realisation_crs.DEFAULT_CRS
+    """The projected CRS the sources are in (see `workflow.crs`). EPSG:2193
+    (NZTM2000) by default."""
+
+    def __post_init__(self) -> None:
+        """Check that every source is in `crs`.
+
+        Raises
+        ------
+        ValueError
+            If a source is in another CRS.
+        """
+        if not self.source_geometries:
+            return
+        sources_crs = source_crs.check_same_crs(*self.source_geometries.values())
+        if sources_crs != self.crs:
+            raise ValueError(
+                f"The sources are in {realisation_crs.describe(sources_crs)}, but"
+                f" the source configuration is in {realisation_crs.describe(self.crs)}."
+            )
 
     def to_dict(self) -> dict[str, Any]:
         """
@@ -361,7 +560,10 @@ class SourceConfig(RealisationConfiguration):
                     "type": "fault",
                     "corners": to_name_coordinate_dictionary(geometry.corners),
                 }
-        return {"source_geometries": config_dict}
+        return {
+            "crs": realisation_crs.crs_to_string(self.crs),
+            "source_geometries": config_dict,
+        }
 
 
 @dataclasses.dataclass
@@ -373,6 +575,9 @@ class SRFConfig(RealisationConfiguration):
 
     resolution: float
     """The resolution of the SRF discretisation (different, in general, from the simulation resolution)."""
+
+    dt: float
+    """SRF temporal resolution (timestep)."""
 
     point_source_params: schemas.PointSourceParams | None
     """Parameters for point source approximation, if applicable."""
@@ -637,6 +842,103 @@ class SRFConfig(RealisationConfiguration):
 
 
 @dataclasses.dataclass
+class RuptureGenerationConfig(PerSourceConfiguration):
+    """Kinematic rupture generation with the `rupture_generator` package.
+
+    The successor to :class:`SRFConfig`, which drives genslip and stays alongside it
+    until the genslip path is retired. Its defaults are the `srf` defaults restated in
+    the generator's terms, except where they follow genslip v5.6.3 through the
+    generator's own defaults: the correlation lengths, slip's being Graves & Pitarka's
+    depth-dependent hybrid, and the rise time, whose mean scales with the mean slip. A
+    `noise` list in `slip`, `rake` or `perturbation` overrides the lengths.
+
+    **Mirrors `rupture_generator.config.RuptureConfig` table for table**: each group here
+    is that file's table of the same name, deserialised by the generator's own strict
+    decoder rather than translated. Keep it that way: a translation layer between two
+    descriptions of the same physics is the thing that drifts.
+
+    The tables of that file this one does *not* carry are the ones the realisation
+    already knows. `geometry`, `hypocentre`, `medium`, `source` (the per-fault
+    magnitudes and rakes) and the seed all come from other sections. So does `speed`:
+    genslip read the rupture-speed profile from :class:`RuptureVelocity`, which `hf-sim`
+    shares. All of them are injected by `generate-rupture`. `[propagation]` is
+    split: `propagation` is its `type`, `jump` its `model`, and under `predetermined`
+    its `parents` are the realisation's causality tree.
+
+    `segments` is the generator's `[segments.<name>]`, a source's own `slip`, `rise`,
+    `rake`, `perturbation` and `roughness` tables, passed through as the rest is. A
+    source's `speed` comes from its :class:`RuptureVelocity` instead.
+    """
+
+    _config_key: ClassVar[str] = "rupture_generation"
+    _schema: ClassVar[Schema] = schemas.RUPTURE_GENERATION_SCHEMA
+
+    spacing_km: float
+    """Subfault size (km). Different, in general, from the simulation resolution."""
+    slip: dict[str, Any]
+    """The slip field. The generator's `[slip]`."""
+    rise: dict[str, Any]
+    """Rise time. The generator's `[rise]`."""
+    rake: dict[str, Any]
+    """Rake. The generator's `[rake]`."""
+    perturbation: dict[str, Any]
+    """Onset displacement off the coherent front. The generator's `[perturbation]`."""
+    pulse: dict[str, Any]
+    """Slip-rate sampling and shape. The generator's `[pulse]`."""
+    jump: dict[str, Any]
+    """How readily the rupture crosses between faults. The generator's `[propagation.model]`.
+
+    Its `reach` is `"sampled"` (the generator's default) to draw the widest gap each
+    jump crosses, or `"reference"` to take that draw's mean. Under `"reference"`, where
+    and when each child fault starts follows from its parent's rupture alone, and not
+    from the jump's own random stream.
+    """
+    propagation: Literal["predetermined", "sampled", "likeliest"] = "predetermined"
+    """Which fault triggers which. The generator's `[propagation]` `type`.
+
+    - `"predetermined"`: the realisation's `rupture_propagation.rupture_causality_tree`.
+    - `"sampled"`: a tree the generator draws from `jump` with the realisation's seed.
+    - `"likeliest"`: `jump`'s maximum-likelihood tree.
+
+    Under `"sampled"` and `"likeliest"` the SRF does not follow the realisation's tree.
+    The hypocentre and the fault it is on still come from the realisation, as the root
+    of the generator's tree, and every fault still ruptures. A single fault has no tree,
+    whatever this says.
+    """
+    roughness: dict[str, Any] = dataclasses.field(default_factory=dict)
+    """A self-affine rough fault surface. The generator's `[roughness]`.
+
+    Empty, the default, leaves the faults smooth. `amplitude_ratio` turns roughness on:
+    0.005 is genslip's `alpha_rough` on the SCEC Broadband Platform (Graves & Pitarka).
+    The generator's `maximum_wavelength_km` (25), `hurst` (1) and `keep_depth` (off)
+    hold where the table leaves them out. Without `keep_depth`, each node moves along
+    the fault's normal, so a dipping fault that reaches the surface can have subfaults
+    above the ground. `keep_depth` moves nodes horizontally instead, by `1 / sin(dip)`
+    of the height, and keeps every node at its depth.
+    """
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the object to a dictionary representation.
+
+        `propagation` is left out when it is `"predetermined"`, the value a section
+        without it reads as, so `migrate` has no key to add to realisations written
+        before it existed. So are empty `roughness` and empty `segments`.
+
+        Returns
+        -------
+        dict
+            Dictionary representation of the object.
+        """
+        config_dict = super().to_dict()
+        if self.propagation == "predetermined":
+            del config_dict["propagation"]
+        if not self.roughness:
+            del config_dict["roughness"]
+        return config_dict
+
+
+@dataclasses.dataclass
 class Rakes(RealisationConfiguration):
     """Configuration for fault rakes."""
 
@@ -645,6 +947,23 @@ class Rakes(RealisationConfiguration):
 
     rakes: dict[str, float]
     """A map from faults to their rake angles."""
+
+    def as_vectors(self) -> dict[str, npt.NDArray[np.float64]]:
+        """Represent each rake angle as a unit vector.
+
+        Rakes are angles, so they cannot be averaged directly (the mean of
+        -179 and 179 degrees is 0, not 180). Averaging the unit vectors and
+        recovering the angle with `arctan2` avoids this.
+
+        Returns
+        -------
+        dict
+            A map from faults to the unit vector of their rake angle.
+        """
+        return {
+            k: np.array([np.cos(np.radians(r)), np.sin(np.radians(r))])
+            for k, r in self.rakes.items()
+        }
 
     def __getitem__(self, key: str) -> float:
         """Get the rake for a fault name.
@@ -688,7 +1007,39 @@ class Magnitudes(RealisationConfiguration):
         return self.magnitudes[key]
 
     @property
-    def total_moment(self) -> float:  # numpydoc ignore=RT01
+    def moments(self) -> dict[str, float]:
+        """dict: a map from faults to their moment."""
+        return {
+            k: moment.magnitude_to_moment(mag, bold_m=True)
+            for k, mag in self.magnitudes.items()
+        }
+
+    def moment_averaged(self, values: dict[str, Any]) -> Any:
+        """Average per-fault quantities, weighted by fault moment.
+
+        Parameters
+        ----------
+        values : dict
+            A map from faults to the quantity to average. Every fault in
+            this realisation must be present. Values may be scalars or
+            arrays, provided they all share the same shape.
+
+        Returns
+        -------
+        Any
+            The moment-weighted average of `values`, with the same shape as
+            the individual values.
+        """
+        keys = list(self.magnitudes)
+        moments = self.moments
+        return np.average(
+            [values[key] for key in keys],
+            weights=[moments[key] for key in keys],
+            axis=0,
+        )
+
+    @property
+    def total_moment(self) -> float:
         """float: total moment of realisation"""
         return sum(
             moment.magnitude_to_moment(mag, bold_m=True)
@@ -696,7 +1047,7 @@ class Magnitudes(RealisationConfiguration):
         )
 
     @property
-    def total_magnitude(self) -> BoldM:  # numpydoc ignore=RT01
+    def total_magnitude(self) -> BoldM:
         """BoldM: total magnitude of realisation"""
         return moment.moment_to_magnitude(self.total_moment, bold_m=True)
 
@@ -711,7 +1062,7 @@ class RupturePropagationConfig(RealisationConfiguration):
     rupture_causality_tree: dict[str, str | None]
     """A dict where the keys are faults and the values the parent fault (i.e. if fault a triggers fault b then rupture_causality_tree[fault b] = fault a)."""
     jump_points: dict[str, JumpPair]
-    """A map from faults to pairs of fault-local coordinates representing jump points. If the rupture jumps from fault a at point a to point b on fault b then jump_points[fault a] = JumpPoint(point b, point a)."""
+    """A map from each triggered fault to its jump pair of fault-local coordinates. If the rupture jumps from point a on fault a to point b on fault b, then jump_points[fault b] = JumpPair(from_point=point a, to_point=point b)."""
     hypocentre: npt.NDArray[np.float64]
     """The hypocentre of the fault."""
 
@@ -742,7 +1093,7 @@ class RupturePropagationConfig(RealisationConfiguration):
         return config_dict
 
     @property
-    def hypocentres(self) -> dict[str, npt.NDArray[np.float64]]:  # numpydoc ignore=RT01
+    def hypocentres(self) -> dict[str, npt.NDArray[np.float64]]:
         """Dict from str to array: the hypocentres on each fault in the simulation."""
         hypocentres = {
             fault_name: jump_point.to_point
@@ -777,11 +1128,22 @@ class DomainParameters(RealisationConfiguration):
     _schema: ClassVar[Schema] = schemas.DOMAIN_SCHEMA
 
     domain: BoundingBox
-    """The bounding box for the domain."""
+    """The bounding box for the domain, in `crs`."""
     depth: float
-    """The depth of the domain (in metres)."""
+    """The depth of the domain (in kilometres)."""
     duration: float
     """The simulation duration (in seconds)."""
+
+    @property
+    def crs(self) -> pyproj.CRS:
+        """The projected CRS the domain is in: its bounding box's CRS.
+
+        Returns
+        -------
+        pyproj.CRS
+            The domain's CRS, stored in the section's `crs` key.
+        """
+        return self.domain.crs
 
     def nx(self, resolution: float) -> int:
         """Calculate the number of point in the x-direction in the simulation domain.
@@ -844,7 +1206,116 @@ class DomainParameters(RealisationConfiguration):
         param_dict["domain"] = to_name_coordinate_dictionary(
             self.domain.corners,
         )
+        param_dict["crs"] = realisation_crs.crs_to_string(self.crs)
         return param_dict
+
+
+@dataclasses.dataclass
+class Refinement:
+    """One vertical mesh refinement layer."""
+
+    resolution: float
+    """Grid spacing within this layer (metres)."""
+    bottom: float
+    """Depth of the bottom of this layer (metres)."""
+
+
+@dataclasses.dataclass
+class Refinements(RealisationConfiguration):
+    """The vertical mesh refinements, from the surface down."""
+
+    _config_key: ClassVar[str] = "refinements"
+    _schema: ClassVar[Schema] = schemas.REFINEMENTS_SCHEMA
+    refinements: list[Refinement]
+    """The refinement layers, from the surface down."""
+    unbounded_refinement_resolution: float
+    """Grid spacing below the last refinement layer (metres)."""
+
+    def __post_init__(self) -> None:
+        """Coerce refinements read from JSON into `Refinement` instances."""
+        if self.refinements and not isinstance(self.refinements[0], Refinement):
+            self.refinements = [Refinement(**item) for item in self.refinements]
+
+    def refinements_for_depth(self, depth: float) -> list[Refinement]:
+        """Truncate or extend the refinements to cover a domain of a given depth.
+
+        When there are two or more layers, the last layer is at least two
+        cells thick. A single layer (a domain no deeper than the first
+        layer, or no refinements at all) ends at `depth` without padding,
+        so it may be thinner than two cells.
+
+        Parameters
+        ----------
+        depth : float
+            The domain depth, in kilometres.
+
+        Returns
+        -------
+        list of Refinement
+            The layers covering `depth`, from the surface down.
+        """
+        depth_m = depth * 1000.0
+        refinements = []
+        for refinement in self.refinements:
+            refinements.append(
+                dataclasses.replace(refinement, bottom=min(refinement.bottom, depth_m))
+            )
+            if refinement.bottom >= depth_m:
+                break
+        else:
+            # Refinements end above `depth`.
+            refinements.append(
+                Refinement(
+                    resolution=self.unbounded_refinement_resolution, bottom=depth_m
+                )
+            )
+
+        match refinements:
+            case [*_, previous_layer, last_layer]:
+                last_layer.bottom = max(
+                    previous_layer.bottom + last_layer.resolution * 2, last_layer.bottom
+                )
+
+        return refinements
+
+
+@dataclasses.dataclass
+class NZCVMSettings(RealisationConfiguration):
+    """Settings for generating a velocity model with NZCVM."""
+
+    _config_key: ClassVar[str] = "nzcvm"
+    _schema: ClassVar[Schema] = schemas.NZCVM_SCHEMA
+
+    layers: list["LayerConfig"]
+    """nzcvm layer config"""
+    chunks: dict[Coordinate, int]
+    """nzcvm chunk configuration"""
+    surface: Path
+    """nzcvm DEM surface"""
+    decay: "Decay | None"
+    """The SW4 grid's terrain decay: None for SW4 with topography, any decay
+    for SW4 without topography, on the flat nominal model."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the settings to a dictionary representation.
+
+        Each layer is serialised by nzcvm itself, which leaves out the fields
+        it derives from the layer type (`provides` and `requires`). nzcvm
+        rejects those as input, so `dataclasses.asdict`, which writes every
+        field, would write a realisation nzcvm cannot read back.
+
+        Returns
+        -------
+        dict
+            Dictionary representation of the settings.
+        """
+        return {
+            "layers": [layer.to_dict() for layer in self.layers],
+            "chunks": dict(self.chunks),
+            "surface": self.surface,
+            "decay": None if self.decay is None else self.decay.to_dict(),
+        }
 
 
 @dataclasses.dataclass
@@ -891,8 +1362,23 @@ class VelocityModel1D(RealisationConfiguration):
 
     _config_key: ClassVar[str] = "velocity_model_1d"
     _schema: ClassVar[Schema] = schemas.VELOCITY_MODEL_1D_SCHEMA
+    _columns: ClassVar[tuple[str, ...]] = ("thickness", "Vp", "Vs", "rho", "Qp", "Qs")
 
     model: pd.DataFrame
+    """The layers of the velocity model, one row per layer."""
+
+    @property
+    def vs30(self) -> float:
+        """float: Time-averaged shear-wave velocity in the top 30 m of the model, m/s.
+
+        The last layer is a half-space, and extends as deep as it needs to.
+        """
+        thickness_m = self.model["thickness"].to_numpy(np.float64) * 1000
+        vs_m_s = self.model["Vs"].to_numpy(np.float64) * 1000
+        top = np.concatenate(([0.0], np.cumsum(thickness_m)[:-1]))
+        bottom = np.append(top[1:], np.inf)
+        thickness_in_top_30m = np.clip(np.minimum(bottom, 30.0) - top, 0.0, None)
+        return float(30.0 / np.sum(thickness_in_top_30m / vs_m_s))
 
     def write_velocity_model(self, velocity_model_path: Path) -> None:
         """Write a 1D velocity model to the specified path.
@@ -904,7 +1390,9 @@ class VelocityModel1D(RealisationConfiguration):
         """
         with open(velocity_model_path, "w") as velocity_model:
             velocity_model.write(f"{len(self.model)}\n")
-            self.model.to_csv(velocity_model, header=False, index=False, sep=" ")
+            self.model[list(self._columns)].to_csv(
+                velocity_model, header=False, index=False, sep=" "
+            )
 
     def to_dict(self) -> dict:
         """
@@ -925,10 +1413,15 @@ class HFVelocityModel1D(VelocityModel1D):
     """1D Velocity Model for SRF and HF.
 
     Differs from the VelocityModel1D class in the default case with a minimum
-    Vs of 500 m/s."""
+    Vs of 500 m/s, and in carrying `vs_moho` -- which is a property of the model, not of
+    the simulation, and truncates it.
+    """
 
     _config_key: ClassVar[str] = "hf_velocity_model_1d"
-    _schema: ClassVar[Schema] = schemas.VELOCITY_MODEL_1D_SCHEMA
+    _schema: ClassVar[Schema] = schemas.HF_VELOCITY_MODEL_1D_SCHEMA
+
+    vs_moho: float = 999.9
+    """Shear velocity at which to truncate the model at the Moho, km/s."""
 
 
 @dataclasses.dataclass
@@ -947,11 +1440,37 @@ class RealisationMetadata(RealisationConfiguration):
     tag: str | None = None
     """Metadata tag for the realisation used to specify the origin or
     category of the realisation (e.g. NSHM, GCMT or custom)."""
+    event_time: datetime.datetime | None = None
+    """The (timezone-aware) origin time of the event. When set, the LF, HF and
+    BB waveform time axes are timestamps rather than seconds from the origin."""
+    region: str = realisation_region.DEFAULT_REGION
+    """The region of the realisation, a `region_geo` key such as ``nz`` (see
+    `workflow.region`). Its land mask bounds the domain and its back-arc
+    polygon locates back-arc stations. ``nz`` (New Zealand) by default, which
+    a realisation without one is in."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the object to a dictionary representation.
+
+        Returns
+        -------
+        dict
+            Dictionary representation of the object.
+        """
+        config_dict = dataclasses.asdict(self)
+        if self.event_time is not None:
+            config_dict["event_time"] = self.event_time.isoformat()
+        return config_dict
 
 
 @dataclasses.dataclass
-class RuptureVelocity(RealisationConfiguration):
-    """Rupture velocities for source and high-frequency simulation."""
+class RuptureVelocity(PerSourceConfiguration):
+    """Rupture velocities for source and high-frequency simulation.
+
+    `generate-rupture` draws each source at its own (see `segments`), and `hf-sim` gives
+    each source's segments its own.
+    """
 
     _config_key: ClassVar[str] = "rupture_velocity"
     _schema: ClassVar[Schema] = schemas.RUPTURE_VELOCITY_SCHEMA
@@ -975,86 +1494,84 @@ class RuptureVelocity(RealisationConfiguration):
 
 
 @dataclasses.dataclass
-class HFConfig(RealisationConfiguration):
-    """High frequency simulation configuration."""
+class HFConfig(PerSourceConfiguration):
+    """High frequency simulation configuration.
+
+    **Mirrors `hf_simulation.HfConfig` group for group and field for field**, so this
+    section can be deserialised straight into it rather than translated. Keep it that way:
+    a translation layer between two descriptions of the same physics is the thing that
+    drifts.
+
+    Two of that class's inputs are deliberately absent. `record.duration_s` is computed
+    from the domain, and the three `source.rupture_velocity` multipliers live in
+    :class:`RuptureVelocity` because SRF generation reads the same physical values. Both
+    are injected by `hf-sim`.
+
+    One field here is not in that class at all: `source.stress_drop_bars`. The
+    simulation takes the stress parameter per subfault; the realisation keeps one value,
+    or a profile of it with depth (`depth_km` and `values`), and `generate-stoch` gives
+    every subfault the value at its own depth. The per-station
+    `kappa_s` and `q_frequency_exponent` are site parameters, read from the site table
+    (see `workflow.sites`).
+
+    `segments` gives a source its own values, as `rupture_generation`'s does.
+    `generate-stoch` gives each source's subfaults its own stress parameter; `hf-sim`
+    takes the rest, the rupture-velocity scatter included, once for the whole event, and
+    refuses sources whose values differ.
+    """
 
     _config_key: ClassVar[str] = "hf"
     _schema: ClassVar[Schema] = schemas.HF_CONFIG_SCHEMA
 
-    nbu: int
-    """Unknown!"""
-    ift: int
-    """Unknown!"""
-    flo: float
-    """Unknown!"""
-    fhi: float
-    """Unknown!"""
-    nl_skip: int
-    """Skip empty lines in input?"""
-    vp_sig: float
-    """Unknown!"""
-    vsh_sig: float
-    """Unknown!"""
-    qs_sig: float
-    """Unknown!"""
-    rho_sig: float
-    """Unknown!"""
-    ic_flag: bool
-    """Unknown!"""
-    velocity_name: str
-    """Unknown"""
-    t_sec: float
-    """High frequency output start time."""
-    sdrop: float
-    """Stress drop average (bars)"""
-    rayset: list[Literal[1, 2]]
-    """ray types 1: direct, 2: moho"""
-    no_siteamp: bool
-    """Disable BJ97 site amplification factors"""
-    fmax: float
-    """Max simulation frequency"""
-    kappa: float
-    """Unknown!"""
-    qfexp: float
-    """Q frequency exponent"""
-    czero: float
-    """C0 coefficient"""
-    calpha: float
-    """Ca coefficient"""
-    mom: float | None
-    """Seismic moment for HF simulation (or None, to infer value)"""
-    rupv: float | None
-    """Rupture velocity (or binary default)"""
-    site_specific: bool
-    """Enable site-specific calculation"""
-    vs_moho: float
-    """vs of moho layer"""
-    fa_sig1: float
-    """Fourier amplitude uncertainty (1)"""
-    fa_sig2: float
-    """Fourier amplitude uncertainty (2)"""
-    rv_sig1: float
-    """Rupture velocity uncertainty"""
-    path_dur: Literal[0, 1, 2, 11, 12]
-    """path duration model.
-        - 0: GP2010
-        - 1: WUS modification trail/error
-        - 2: ENA modification trial/error
-        - 11: WUS formulation of BT2014
-        - 12: ENA formulation of BT2015. Models 11 and 12 over predict for multiple rays."""
-    dpath_pert: float
-    """Log of path duration multiplier"""
-    stress_parameter_adjustment_tect_type: Literal[0, 1, 2]
-    """Adjustment option 0 = off, 1 = active tectonic, 2 = stable continent"""
-    stress_parameter_adjustment_target_magnitude: float | None
-    """Target magnitude (or inferred if None)"""
-    stress_parameter_adjustment_fault_area: float | None
-    """Target magnitude (or inferred if None)"""
-    # these are used in stoch generation, rather than HF invocation
-    stoch_dx: float
-    """stoch file resolution in x."""
-    stoch_dy: float
-    """stoch file resolution in x."""
+    source: dict[str, Any]
+    """Radiation strength and rupture speed. See `hf_simulation.SourceParameters`."""
+    path: dict[str, Any]
+    """Rays and attenuation. See `hf_simulation.PathParameters`."""
+    site: dict[str, Any]
+    """The near-surface. See `hf_simulation.SiteParameters`."""
+    record: dict[str, Any]
+    """Duration and sample interval. See `hf_simulation.RecordParameters`."""
+
+    @property
+    def dt(self) -> float:
+        """float: Sample interval, seconds."""
+        return self.record["dt"]
+
+
+@dataclasses.dataclass
+class StochConfig(RealisationConfiguration):
+    """Stoch file generation.
+
+    Not part of :class:`HFConfig`: these size the stoch grid, which is an input to the
+    high-frequency simulation rather than one of its parameters.
+
+    generate-stoch picks one dx and one dy for every plane, as the HF code
+    requires, trading drift from the target resolution against padding (see
+    `generate_stoch.stoch_resolution`). A padding weight of 0 always gives the
+    target resolution, however much the planes are padded. For a single plane, a
+    weight above 1 gives srf2stoch's ``target_dx`` behaviour: the whole number
+    of cells closest to the target, with no padding. Weights in between suit
+    multi-segment ruptures, where no resolution fits every plane. The resolution
+    always lies within the bounds, which must contain the target.
+    """
+
+    _config_key: ClassVar[str] = "stoch"
+    _schema: ClassVar[Schema] = schemas.STOCH_CONFIG_SCHEMA
+
+    stoch_target_dx: float
+    """Preferred stoch file resolution along strike (km)."""
+    stoch_min_dx: float
+    """Smallest stoch file resolution along strike (km)."""
+    stoch_max_dx: float | None
+    """Largest stoch file resolution along strike (km), or None for no limit."""
+    stoch_target_dy: float
+    """Preferred stoch file resolution down dip (km)."""
+    stoch_min_dy: float
+    """Smallest stoch file resolution down dip (km)."""
+    stoch_max_dy: float | None
+    """Largest stoch file resolution down dip (km), or None for no limit."""
+    stoch_padding_weight: float
+    """Cost of one wasted (padded) cell, measured in cells of drift from the target."""
 
 
 @dataclasses.dataclass
@@ -1115,13 +1632,21 @@ class EMOD3DParameters(RealisationConfiguration):
     ix_ts: int
     """Timeslice offset for ix?"""
     ix_ys: int
+    """y-slice offset for ix?"""
     ix_zs: int
+    """z-slice offset for ix?"""
     iy_ts: int
+    """Timeslice offset for iy?"""
     iy_xs: int
+    """x-slice offset for iy?"""
     iy_zs: int
+    """z-slice offset for iy?"""
     iz_ts: int
+    """Timeslice offset for iz?"""
     iz_xs: int
+    """x-slice offset for iz?"""
     iz_ys: int
+    """y-slice offset for iz?"""
     lonlat_out: int
     """Unknown!"""
     maxmem: int
@@ -1191,7 +1716,118 @@ class BroadbandParameters(RealisationConfiguration):
     """fmidbot for site amplification"""
     fmin: float
     """fmin for site amplification."""
-    site_amp_version: str
+    fhightop: float
+    """fhightop for site amplification."""
+    fmax: float
+    """fmax for site amplification."""
+    site_amp_version: schemas.SiteAmpModel
+    """The site amplification model."""
+    backarc_model: BackarcModel | None = None
+    """The back-arc attenuation applied to the HF at stations in the back-arc (the
+    polygon of the realisation's region), before site amplification. None applies
+    none, as does a region without a back-arc polygon. Set by a subduction
+    source's defaults."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """
+        Convert the object to a dictionary representation.
+
+        `backarc_model` is left out when it is None, the value a section without it
+        reads as, so `migrate` has no key to add to realisations written before it
+        existed.
+
+        Returns
+        -------
+        dict
+            Dictionary representation of the object.
+        """
+        config_dict = dataclasses.asdict(self)
+        if self.backarc_model is None:
+            del config_dict["backarc_model"]
+        return config_dict
+
+
+@dataclasses.dataclass
+class SW4Command:
+    """A single SW4 input file command, e.g. `attenuation maxfreq=10 nmech=3`."""
+
+    name: str
+    """The SW4 command name (e.g. `attenuation`, `supergrid`, `imagehdf5`)."""
+    parameters: dict[str, Any] = dataclasses.field(default_factory=dict)
+    """The command's key=value parameters. None values are omitted."""
+
+    def render(self) -> str:
+        """Render this command as a single SW4 input file line.
+
+        Returns
+        -------
+        str
+            The command name followed by its `key=value` parameters, with
+            booleans as `0`/`1`.
+        """
+        parts = [self.name]
+        for key, value in self.parameters.items():
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                value = int(value)
+            parts.append(f"{key}={value}")
+        return " ".join(parts)
+
+    def merged(self, **overrides: Any) -> "SW4Command":
+        """Return a copy of this command with `overrides` merged into its parameters.
+
+        Parameters
+        ----------
+        **overrides : str | float | bool | None
+            Parameter values to overlay on top of the existing parameters.
+
+        Returns
+        -------
+        SW4Command
+            A new command with the merged parameters.
+        """
+        return dataclasses.replace(self, parameters={**self.parameters, **overrides})
+
+
+def find_command(commands: list[SW4Command], name: str) -> SW4Command | None:
+    """Find the first command with the given name.
+
+    Parameters
+    ----------
+    commands : list[SW4Command]
+        The commands to search.
+    name : str
+        The command name to look for.
+
+    Returns
+    -------
+    SW4Command | None
+        The first matching command, or None if no command has this name.
+    """
+    return next((command for command in commands if command.name == name), None)
+
+
+@dataclasses.dataclass
+class SW4Parameters(RealisationConfiguration):
+    """Parameters for SW4 simulation."""
+
+    _config_key: ClassVar[str] = "sw4"
+    _schema: ClassVar[Schema] = schemas.SW4_PARAMETERS_SCHEMA
+
+    verbose: int
+    """Fileio verbosity level."""
+    printcycle: int
+    """Output fileio print cycle."""
+    nz_min: int
+    """Minimum vertical cells in each refinement layer."""
+    commands: list[SW4Command]
+    """Other SW4 input file commands (grid, supergrid, attenuation, etc.)."""
+
+    def __post_init__(self) -> None:
+        """Coerce commands read from JSON into `SW4Command` instances."""
+        if self.commands and not isinstance(self.commands[0], SW4Command):
+            self.commands = [SW4Command(**item) for item in self.commands]
 
 
 @dataclasses.dataclass
@@ -1224,6 +1860,19 @@ class IntensityMeasureCalculationParameters(RealisationConfiguration):
 
 
 @dataclasses.dataclass
+class EmpiricalParameters(RealisationConfiguration):
+    """Empirical (ground motion model) intensity measure parameters."""
+
+    _config_key: ClassVar[str] = "empirical"
+    _schema: ClassVar[Schema] = schemas.EMPIRICAL_PARAMETERS
+
+    tect_type: TectType
+    """The tectonic type of the source."""
+    models: list[str]
+    """The names of the `gm_models` models or logic trees to evaluate."""
+
+
+@dataclasses.dataclass
 class LogEntry:
     """Log entry for workflow utilities."""
 
@@ -1233,7 +1882,7 @@ class LogEntry:
     """The version of the utility."""
     timestamp: datetime.datetime
     """The timestamp of when the utility was run."""
-    args: list[str]
+    args: list[str] = dataclasses.field(default_factory=list)
     """The arguments passed to the utility."""
 
     def __post_init__(self) -> None:
@@ -1259,18 +1908,16 @@ class LogEntry:
 
         Raises
         ------
-        RuntimeError
-            If package metadata cannot be retrieved.
+        importlib.metadata.PackageNotFoundError
+            If the package is not installed.
         """
-        if not __package__:
-            raise RuntimeError(
-                "Cannot determine package name (__package__ is not set)."
-            )
-        version = metadata.version(__package__)
+        # The distribution name differs from the import package name
+        # (``workflow``), so ``__package__`` cannot be used here.
+        version = metadata.version("ucgmsim-workflow")
         return cls(
             utility=utility,
             version=version,
-            timestamp=datetime.datetime.now(),
+            timestamp=datetime.datetime.now(tz=datetime.UTC),
             args=args,
         )
 
@@ -1283,13 +1930,14 @@ class LogTrail(RealisationConfiguration):
     _schema: ClassVar[Schema] = schemas.LOG_TRAIL_SCHEMA
 
     log: list[LogEntry]
+    """Log entries, in the order the utilities were executed."""
 
     def __post_init__(self) -> None:
         """Post-initialisation of the log trail."""
         if self.log is None:
             self.log = []
         if self.log and not isinstance(self.log[0], LogEntry):
-            self.log = [LogEntry(**log_entry) for log_entry in self.log]  # type: ignore
+            self.log = [LogEntry(**log_entry) for log_entry in self.log]
 
     def log_entry(self, utility: str, args: list[str]) -> None:
         """Add a log entry to the log trail.
@@ -1316,6 +1964,49 @@ class LogTrail(RealisationConfiguration):
         for entry in config_dict["log"]:
             entry["timestamp"] = entry["timestamp"].isoformat()
         return config_dict
+
+
+def source_sections(
+    defaults_version: DefaultsVersion,
+    overrides: dict[str, dict[str, dict[str, Any]]],
+) -> list[RealisationConfiguration]:
+    """Read the sections that sources' overridden defaults change.
+
+    A section whose values can differ between sources (a `PerSourceConfiguration`) takes
+    each source's overrides as that source's segment table. Any other section holds for
+    the whole event, and takes the overrides into its own values.
+
+    Parameters
+    ----------
+    defaults_version : DefaultsVersion
+        The default parameter version to read the sections from.
+    overrides : dict[str, dict[str, dict[str, Any]]]
+        Each source's overrides, by source name, keyed by section as
+        `defaults.source_overrides` returns them.
+
+    Returns
+    -------
+    list[RealisationConfiguration]
+        The defaults of each section the overrides change, with the overrides in place.
+    """
+    configs = {
+        cls._config_key: cls
+        for cls in globals().values()
+        if isinstance(cls, type)
+        and issubclass(cls, RealisationConfiguration)
+        and hasattr(cls, "_config_key")
+    }
+    sections: dict[str, dict[str, Any]] = {}
+    for name, tables in overrides.items():
+        for key, table in tables.items():
+            section = sections.setdefault(
+                key, configs[key].read_from_defaults(defaults_version).to_dict()
+            )
+            if issubclass(configs[key], PerSourceConfiguration):
+                section.setdefault("segments", {})[name] = table
+            else:
+                utils.merge_dictionaries(section, table)
+    return [configs[key].from_dict(section) for key, section in sections.items()]
 
 
 def append_log_entry(realisation_ffp: Path | str) -> None:

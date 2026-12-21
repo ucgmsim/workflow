@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """High Frequency Simulation.
 
 Description
@@ -7,10 +6,10 @@ Generate stochastic high frequency ground acceleration data for a number of stat
 
 Inputs
 ------
-1. A station list (in the "latitude longitude name" format),
+1. A site table of the stations to simulate (`stations.parquet`, see `workflow.sites`),
 2. A 1D velocity model,
-3. A stoch file,
-4. A realisation with domain parameters and metadata.
+3. A stoch slip model (HDF5) from `generate-stoch`,
+4. A realisation with domain parameters, sources and metadata.
 
 Outputs
 -------
@@ -18,464 +17,388 @@ Outputs
 
 Environment
 -----------
-Can be run in the cybershake container. Can also be run from your own computer using the `hf-sim` command which is installed after running `pip install workflow@git+https://github.com/ucgmsim/workflow`. If you do run this on your own computer, you need a version of `hb_high_binmod` installed.
-
-> [!NOTE]
-> The high-frequency code is very brittle. It is recommended you have both versions 6.0.3 and 5.4.5 built to run with. Sometimes it is necessary to switch between versions if one does not work.
+Can be run in the cybershake container. Can also be run from your own computer using the
+`hf-sim` command after `pip install workflow@git+https://github.com/ucgmsim/workflow`.
 
 Usage
 -----
-`hf-sim [OPTIONS] REALISATION_FFP STOCH_FFP STATION_FILE OUT_FILE`
+`hf-sim [OPTIONS] REALISATION_FFP STOCH_FFP SITES_FFP OUT_FILE`
 
 For More Help
 -------------
 See the output of `hf-sim --help`.
 """
 
-import concurrent.futures
-import hashlib
-import subprocess
-import tempfile
+import dataclasses
 from collections.abc import Iterable
-from concurrent.futures.thread import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
+import dask
+import dask.array as da
 import numpy as np
-import numpy.typing as npt
-import pandas as pd
 import typer
 import xarray as xr
+from tqdm.dask import TqdmCallback
 
+import hf_simulation
+from hf_simulation import (
+    COMPONENTS,
+    FaultSegment,
+    HfConfig,
+    PathDurationModel,
+    PathParameters,
+    Ray,
+    RecordParameters,
+    Simulator,
+    SiteParameters,
+    SlipModel,
+    SourceParameters,
+    VelocityModel1D,
+)
+from hf_simulation import (
+    RuptureVelocity as RuptureVelocityTaper,
+)
 from qcore import cli
-from workflow import log_utils, realisations, utils
+from workflow import log_utils, realisations, sites, utils
 from workflow.realisations import (
     DomainParameters,
-    HFConfig,
     HFVelocityModel1D,
     RealisationMetadata,
-    Resolution,
     RuptureVelocity,
     Seeds,
+    SourceConfig,
 )
+from workflow.realisations import (
+    HFConfig as HFConfigDefaults,
+)
+from workflow.waveforms import Component, time_axis
 
 app = typer.Typer()
 
-
-def rupture_velocity_hf_transition_bands(
-    rupture_velocity: RuptureVelocity,
-) -> tuple[float, float, float, float]:
-    """Produce transition bands for rupture velocity parameters.
-
-    Converts median-centred description into bounds description.
-
-    Parameters
-    ----------
-    rupture_velocity : RuptureVelocity
-        Rupture velocity configuration
+TARGET_CHUNK_BYTES = 128 * 2**20
+"""Target size of a dask chunk (all components for a batch of stations)."""
 
 
-    Returns
-    -------
-    tuple[float, float, float, float]
-        The shallow min/max, deep min/max transition depths.
-    """
-    deep = rupture_velocity.deep_depth
-    deep_range = rupture_velocity.deep_transition_range
-    shallow = rupture_velocity.shallow_depth
-    shallow_range = rupture_velocity.shallow_transition_range
-    deep_min = deep - deep_range
-    deep_max = deep + deep_range
-    shallow_min = shallow - shallow_range
-    shallow_max = shallow + shallow_range
-    return shallow_min, shallow_max, deep_min, deep_max
-
-
-def build_hf_input(
-    stoch_ffp: Path,
-    velocity_model: Path,
-    resolution: Resolution,
-    hf_config: HFConfig,
+def _build_config(
+    hf_config: HFConfigDefaults,
     rupture_velocity: RuptureVelocity,
     domain_parameters: DomainParameters,
-) -> str:
-    """Build a high-frequency input template string.
+    sources: Iterable[str],
+) -> HfConfig:
+    """Translate the realisation's configuration into the simulation's.
 
-    Parameters
-    ----------
-    stoch_ffp : Path
-        The path to the stoch file.
-    velocity_model : Path
-        The path to the velocity model.
-    resolution : Resolution
-        HF simulation resolution.
-    hf_config : HFConfig
-        The high-frequency config.
-    rupture_velocity : RuptureVelocity
-        The rupture velocity settings.
-    domain_parameters : DomainParameters
-        The simulation domain parameters.
-
-    Returns
-    -------
-    str
-        A template HF input, this template has two format placeholders
-        `station_input_file` and `output_file` which can be
-        substituted to yield a high-frequency input in for each
-        station.
-    """
-    shallow_min, shallow_max, deep_min, deep_max = rupture_velocity_hf_transition_bands(
-        rupture_velocity
-    )
-    hf_sim_input = [
-        "",
-        hf_config.sdrop,
-        "{station_input_file}",
-        "{output_file}",
-        f"{len(hf_config.rayset)} {' '.join(str(ray) for ray in hf_config.rayset)}",
-        int(not hf_config.no_siteamp),
-        f"{hf_config.nbu} {hf_config.ift} {hf_config.flo} {hf_config.fhi}",
-        "{seed}",
-        1,  # one station in the input
-        f"{domain_parameters.duration} {resolution.dt} {hf_config.fmax} {hf_config.kappa} {hf_config.qfexp}",
-        f"{rupture_velocity.rvfrac} {rupture_velocity.rvfrac_shal} {rupture_velocity.rvfrac_deep} {hf_config.czero} {hf_config.calpha}",
-        # TODO: This requires PR from EMOD3D to merge before we can do this!
-        # f"{shallow_min} {shallow_max} {deep_min} {deep_max}",
-        f"{hf_config.mom or -1} {hf_config.rupv or -1}",
-        stoch_ffp,
-        velocity_model,
-        hf_config.vs_moho,
-        f"{hf_config.nl_skip} {hf_config.vp_sig} {hf_config.vsh_sig} {hf_config.rho_sig} {hf_config.qs_sig} {int(hf_config.ic_flag)}",
-        hf_config.velocity_name,
-        f"{hf_config.fa_sig1} {hf_config.fa_sig2} {hf_config.rv_sig1}",
-        hf_config.path_dur,
-        0,  # maybe don't need this?
-        # If running v5.4.5 it stops reading input here and so
-        # these parameters are unused. It is harmless to add them
-        # regardless of version
-        f"{hf_config.stress_parameter_adjustment_fault_area or -1} "
-        f"{hf_config.stress_parameter_adjustment_target_magnitude or -1} "
-        f"{hf_config.stress_parameter_adjustment_tect_type or -1}",
-        0,  # seek bytes to 0 (no binary offset for this output)
-        "",
-    ]
-    return "\n".join(str(line) for line in hf_sim_input)
-
-
-def hf_simulate_station(
-    hf_sim_path: Path,
-    hf_stdin_template: str,
-    station_latitude: float,
-    station_longitude: float,
-    station_name: str,
-    seed: int,
-) -> tuple[str, float, np.ndarray]:
-    """Simulate a seismic station using the HF (High-Frequency) simulation tool.
-
-    Parameters
-    ----------
-    hf_sim_path : Path
-        The path to the HF simulation binary.
-    hf_stdin_template : str
-        The stdin input template for the HF simulation binary.
-    station_latitude : float
-        The station latitude.
-    station_longitude : float
-        The station longitude.
-    station_name : str
-        The station name.
-    seed : int
-        The seed for this HF simulation.
-
-    Returns
-    -------
-    str
-        The completed station name.
-    float
-        The epicentre distance obtained from the simulation output.
-    array of floats
-        The simulation waveform.
+    The realisation carries `stress_drop_bars` as a constant or a depth profile, but the
+    simulation takes it per subfault. It is left out here: the stress parameter comes from
+    the slip model `generate-stoch` writes, as does each segment's rupture velocity (see
+    `_build_slip_model`). The simulation takes the rest of `hf` once for the whole event,
+    so every source must resolve to the same values of it.
 
     Raises
     ------
     ValueError
-        If the output does not contain exactly one epicentre distance value.
-    CalledProcessError
-        If the HF binary throws an error. A note to the exception is
-        added with the stderr.
+        If the sources' `hf` sections, less the stress parameter, differ.
     """
-    with (
-        tempfile.NamedTemporaryFile(mode="w") as input_file,
-        tempfile.NamedTemporaryFile() as output_file,
-    ):
-        input_file.write(f"{station_longitude} {station_latitude} {station_name}\n")
-        input_file.flush()
-
-        hf_sim_input_str = hf_stdin_template.format(
-            station_input_file=input_file.name, output_file=output_file.name, seed=seed
-        )
-
-        logger = log_utils.get_logger(__name__)
-        logger.info("running hf", station=station_name, input=hf_sim_input_str)
-
-        try:
-            output = subprocess.run(
-                str(hf_sim_path),
-                input=hf_sim_input_str,
-                check=True,
-                text=True,
-                stderr=subprocess.PIPE,
-            )
-        except subprocess.CalledProcessError as e:
-            logger.error(
-                "hf failed", station=station_name, stdout=e.stdout, stderr=e.stderr
-            )
-            e.add_note(e.stderr)
-            raise
-
-        epicentre_distance = float(output.stderr.strip())
-
-        logger.info(
-            "hf succeeded",
-            station=station_name,
-            epicentre_distance=epicentre_distance,
-            stderr=output.stderr,
-        )
-
-        station_waveform = np.fromfile(output_file, dtype=np.float32).reshape((-1, 3))
-
-        return station_name, epicentre_distance, station_waveform
-
-
-def station_seeds(seed: int, stations: Iterable[str]) -> npt.NDArray[np.int32]:
-    """Create a list of per-station seeds in an order-invariant fashion with a root seed.
-
-    Parameters
-    ----------
-    seed : int
-        The root seed.
-    stations : Iterable[str]
-        The stations to seed. The order and number of stations should
-        not matter. The station seeds are based on their name only.
-
-    Returns
-    -------
-    npt.NDArray[np.int32]
-        A list of station seeds.
-    """
-    station_hashes = np.array(
-        [utils.stable_hash(name) for name in stations], dtype=np.int32
-    )
-    # Rather than add (which could overflow and cause annoying numpy
-    # warnings), we just xor the hf seed with the station hashes.
-    # Since this is invertible, we ensure that the same hf seed gives
-    # the same station seeds.
-    return np.int32(seed) ^ station_hashes
-
-
-def create_hf_dataset(
-    # array-like used here to reduce the number of times we have to
-    # change the types if the downstream function inputs change.
-    waveform: npt.ArrayLike,
-    latitude: npt.ArrayLike,
-    longitude: npt.ArrayLike,
-    names: npt.ArrayLike,
-    epicentre_distance: npt.ArrayLike,
-    seed: npt.ArrayLike,
-    vref: npt.ArrayLike,
-    dt: float,
-    start_sec: float,
-) -> xr.Dataset:
-    """
-    Create a structured xarray Dataset for HF simulation data.
-
-    Parameters
-    ----------
-    waveform : ArrayLike
-        The waveform data. Expected shape is (3, n_stations, nt),
-        representing the three components (x, y, z).
-    latitude : ArrayLike
-        Latitude coordinates for each station. Shape (n_stations,).
-    longitude : ArrayLike
-        Longitude coordinates for each station. Shape (n_stations,).
-    names : ArrayLike
-        Names/IDs for each station. Shape (n_stations,). Used as the
-        primary index for the 'station' dimension.
-    epicentre_distance : ArrayLike
-        Distance from the station to the epicentre. Shape (n_stations,).
-    seed : ArrayLike
-        Random seed values associated with each station. Shape (n_stations,).
-    vref : ArrayLike
-        Reference velocity (Vs30 or similar) for each station. Shape (n_stations,).
-    dt : float
-        Time step increment in seconds.
-    start_sec : float
-        The start time of the simulation in seconds.
-
-    Returns
-    -------
-    xr.Dataset
-        A dataset containing the waveforms and associated station metadata,
-        indexed by station, component, and time.
-
-    Notes
-    -----
-    The dataset follows specific dimensional mapping:
-    * **waveform**: mapped to (component, station, time).
-    * **coordinates**: 'lat' and 'lon' are non-index coordinates tied to
-      the 'station' dimension.
-    * **attributes**: global metadata includes 'units' (fixed to cm/s^2),
-      'nt', and 'dt'.
-    """
-    waveform = np.asarray(waveform)
-    nt = waveform.shape[-1]
-    time = np.arange(nt) * dt
-    return xr.Dataset(
+    hf_config = realisations.agreed(
         {
-            "waveform": (["component", "station", "time"], waveform),
-            "epicentre_distance": (["station"], epicentre_distance),
-            "seed": (["station"], seed),
-            "vref": (["station"], vref),
-        },
-        coords={
-            "station": ("station", names),
-            "component": ("component", ["x", "y", "z"]),
-            "time": ("time", time),
-            "lat": (["station"], latitude),
-            "lon": (["station"], longitude),
-        },
-        attrs={
-            "start_sec": start_sec,
-            "nt": nt,
-            "dt": dt,
-            "units": "cm/s^2",
-        },
+            name: dataclasses.replace(
+                hf, source=_without(hf.source, "stress_drop_bars")
+            )
+            for name, hf in hf_config.for_sources(sources).items()
+        }
     )
+    source: dict[str, Any] = hf_config.source | {
+        # Every segment replaces the event's taper with its own source's, but the
+        # simulation still takes one: the section's own values, without its segments.
+        "rupture_velocity": _taper(
+            rupture_velocity, **hf_config.source["rupture_velocity"]
+        )
+    }
+    path: dict[str, Any] = hf_config.path | {
+        "rayset": tuple(Ray(ray) for ray in hf_config.path["rayset"]),
+        "path_duration_model": PathDurationModel(hf_config.path["path_duration_model"]),
+    }
+    return HfConfig(
+        source=SourceParameters(**source),
+        path=PathParameters(**path),
+        site=SiteParameters(**hf_config.site),
+        record=RecordParameters(
+            duration_s=domain_parameters.duration, **hf_config.record
+        ),
+    )
+
+
+def _taper(rupture_velocity: RuptureVelocity, sigma: float) -> RuptureVelocityTaper:
+    """The simulation's rupture-velocity taper for the realisation's multipliers."""
+    return RuptureVelocityTaper(
+        fraction=rupture_velocity.rvfrac,
+        shallow=rupture_velocity.rvfrac_shal,
+        deep=rupture_velocity.rvfrac_deep,
+        sigma=sigma,
+    )
+
+
+def _without(group: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return a configuration group without one of its keys."""
+    return {name: value for name, value in group.items() if name != key}
+
+
+def read_stoch(stoch_ffp: Path) -> tuple[float, float, list[xr.Dataset]]:
+    """Read a stoch slip model written by `generate-stoch`.
+
+    Parameters
+    ----------
+    stoch_ffp : Path
+        Path to the slip model.
+
+    Returns
+    -------
+    dx : float
+        Subfault length along strike shared by every plane (km).
+    dy : float
+        Subfault width down dip shared by every plane (km).
+    planes : list of xr.Dataset
+        Each plane of the slip model, in SRF order.
+    """
+    # Not h5netcdf, which finds each dimension's name by searching the whole file, so its
+    # time to open a stoch file is quadratic in the planes.
+    with xr.open_datatree(stoch_ffp, engine="netcdf4") as tree:
+        # HDF5 lists groups by name, so plane_10 would come before plane_2.
+        names = sorted(tree.children, key=lambda name: int(name.removeprefix("plane_")))
+        planes = [tree[name].to_dataset().load() for name in names]
+        return float(tree.attrs["dx"]), float(tree.attrs["dy"]), planes
+
+
+def _build_slip_model(
+    stoch_ffp: Path, rupture_velocities: dict[str, RuptureVelocity], sigma: float
+) -> SlipModel:
+    """Read a stoch slip model written by `generate-stoch` into a simulation slip model.
+
+    Each segment takes the rupture velocity of the plane's `source`. A plane without one,
+    from an SRF or an older stoch file, could be any of them, so it takes the value every
+    source shares.
+
+    Parameters
+    ----------
+    stoch_ffp : Path
+        Path to the slip model.
+    rupture_velocities : dict[str, RuptureVelocity]
+        Each source's rupture velocity, by name.
+    sigma : float
+        The scatter on every segment's rupture velocity, from the `hf` section.
+
+    Returns
+    -------
+    SlipModel
+        The slip model, one segment per plane.
+
+    Raises
+    ------
+    ValueError
+        If a plane names no source and the sources' rupture velocities differ.
+    """
+    dx, dy, planes = read_stoch(stoch_ffp)
+
+    def taper(plane: xr.Dataset) -> RuptureVelocityTaper:
+        if "source" in plane.attrs:
+            return _taper(rupture_velocities[plane.attrs["source"]], sigma)
+        return _taper(realisations.agreed(rupture_velocities), sigma)
+
+    def grid(plane: xr.Dataset, name: str) -> np.ndarray:
+        # (down-dip, along-strike), which is how the simulation takes them.
+        return plane[name].transpose("dip", "strike").values.astype(np.float32)
+
+    return SlipModel(
+        [
+            FaultSegment(
+                longitude_deg=plane.attrs["longitude"],
+                latitude_deg=plane.attrs["latitude"],
+                strike_deg=plane.attrs["strike"],
+                dip_deg=plane.attrs["dip"],
+                rake_deg=plane.attrs["rake"],
+                top_depth_km=plane.attrs["dtop"],
+                subfault_length_km=dx,
+                subfault_width_km=dy,
+                hypocentre_along_strike_km=plane.attrs["shypo"],
+                hypocentre_down_dip_km=plane.attrs["dhypo"],
+                slip=grid(plane, "slip"),
+                rise_time_s=grid(plane, "rise_time"),
+                rupture_time_s=grid(plane, "rupture_time"),
+                stress_drop_bars=grid(plane, "stress_drop"),
+                rupture_velocity=taper(plane),
+            )
+            for plane in planes
+        ]
+    )
+
+
+def _build_velocity_model(velocity_model: HFVelocityModel1D) -> VelocityModel1D:
+    """Convert the realisation's 1D velocity model into the simulation's."""
+    model = velocity_model.model
+    return VelocityModel1D(
+        thickness_km=model["thickness"].to_numpy(np.float32),
+        vp_km_s=model["Vp"].to_numpy(np.float64),
+        vsh_km_s=model["Vs"].to_numpy(np.float64),
+        density_g_cm3=model["rho"].to_numpy(np.float64),
+        quality_factor_p=model["Qp"].to_numpy(np.float32),
+        quality_factor_s=model["Qs"].to_numpy(np.float32),
+        vs_moho_km_s=velocity_model.vs_moho,
+    )
+
+
+def _simulate_chunk(
+    station_chunk: xr.Dataset, time: np.ndarray, simulator: Simulator
+) -> xr.DataArray:
+    """Simulate one dask block's worth of stations in a single call."""
+    station_names = station_chunk["station"].values
+    waveform = simulator.run_stations(
+        latitude_deg=station_chunk["latitude"].values.astype(np.float32),
+        longitude_deg=station_chunk["longitude"].values.astype(np.float32),
+        station_seed=station_chunk["seed"].values.astype(np.uint64),
+        kappa_s=station_chunk["kappa_s"].values.astype(np.float32),
+        q_frequency_exponent=station_chunk["q_frequency_exponent"].values.astype(
+            np.float32
+        ),
+    )
+    # `hf_simulation` already uses the workflow's component labels, but orders them
+    # 090, 000, ver; waveform files store them in `Component` order.
+    return xr.DataArray(
+        waveform,
+        dims=["component", "station", "time"],
+        coords={
+            "component": list(COMPONENTS),
+            "station": station_names,
+            "time": time,
+        },
+    ).sel(component=list(Component))
 
 
 @cli.from_docstring(app)
 @log_utils.log_call()
 def run_hf(
     realisation_ffp: Annotated[Path, typer.Argument()],
-    stoch_ffp: Annotated[
-        Path,
-        typer.Argument(exists=True),
-    ],
-    station_file: Annotated[Path, typer.Argument(exists=True)],
+    stoch_ffp: Annotated[Path, typer.Argument(exists=True)],
+    sites_ffp: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     out_file: Annotated[Path, typer.Argument()],
-    hf_sim_path: Annotated[Path, typer.Option()] = Path(
-        "/EMOD3D/tools/hb_high_binmod_v6.0.3"
-    ),
-    work_directory: Annotated[
-        Path,
-        typer.Option(exists=True, writable=True, file_okay=False),
-    ] = Path("/out"),
 ) -> None:
-    """Run the HF (High-Frequency) simulation and generate the HF output file.
-
-    This function performs the following steps:
-    1. Reads configuration and domain parameters from the realisation file.
-    2. Filters stations based on their location relative to the domain.
-    3. Uses multiprocessing to simulate each station and calculate epicentre distances.
-    4. Reads the velocity model and calculates the `vs` value.
-    5. Writes the HF output file, including header and station-specific data.
+    """Run the HF simulation and write the HF output file.
 
     Parameters
     ----------
     realisation_ffp : Path
         Path to the JSON file containing realisation data.
     stoch_ffp : Path
-        Path to the input stochastic file.
-    station_file : Path
-        Path to the file containing station locations and names.
+        Path to the stoch slip model written by `generate-stoch`.
+    sites_ffp : Path
+        Path to the site table of the stations to simulate (see `workflow.sites`).
     out_file : Path
         Filepath where the HF output will be saved.
-    hf_sim_path : Path, optional
-        Path to the HF simulation binary.
-    work_directory : Path, optional
-        Directory for intermediate files. Must be writable.
-
-    Returns
-    -------
-    None
-        The function does not return any value. It writes the HF output directly to `out_file`.
     """
-    seeds = Seeds.read_from_realisation_or_random(realisation_ffp)
-
-    domain_parameters = DomainParameters.read_from_realisation(realisation_ffp)
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
-    velocity_model = HFVelocityModel1D.read_from_realisation_or_defaults(
-        realisation_ffp, metadata.defaults_version
-    )
-    hf_config = HFConfig.read_from_realisation_or_defaults(
+    seeds = Seeds.read_from_realisation_or_random(realisation_ffp)
+    domain_parameters = DomainParameters.read_from_realisation(realisation_ffp)
+    hf_config = HFConfigDefaults.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
     rupture_velocity = RuptureVelocity.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
-    resolution = Resolution.read_from_realisation_or_defaults(
+    velocity_model_1d = HFVelocityModel1D.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
 
-    stations = pd.read_csv(
-        station_file,
-        delimiter=r"\s+",
-        header=None,
-        names=["longitude", "latitude", "name"],
-    ).set_index("name")
-    stations["seed"] = station_seeds(seeds.hf_seed, stations.index)
-    velocity_model_path = work_directory / "velocity_model"
-    velocity_model.write_velocity_model(velocity_model_path)
-    nt = int(
-        np.float32(domain_parameters.duration) / np.float32(resolution.dt)
-    )  # Match Fortran's single-precision for consistent nt calculation
-    waveform = np.empty((3, len(stations), nt), dtype=np.float32)
+    # Plain float64, as xarray cannot hold pandas' nullable extension dtypes.
+    stations = sites.read_sites(sites_ffp)[
+        ["latitude", "longitude", "kappa_s", "q_frequency_exponent"]
+    ].astype(np.float64)
 
-    hf_input_template = build_hf_input(
-        stoch_ffp,
-        velocity_model_path,
-        resolution,
-        hf_config,
-        rupture_velocity,
-        domain_parameters,
+    stations["seed"] = hf_simulation.station_seeds(
+        seeds.hf_seed, stations.index.to_list()
     )
-    stations["epicentre_distance"] = np.nan
+    stations = stations.sort_values("seed")
 
-    with ThreadPoolExecutor(max_workers=utils.get_available_cores()) as executor:
-        station_index = {station: i for i, station in enumerate(stations.index)}
-        futures = [
-            executor.submit(
-                hf_simulate_station,
-                hf_sim_path,
-                hf_input_template,
-                station["latitude"],
-                station["longitude"],
-                str(name),
-                int(station["seed"]),
-            )
-            for name, station in stations.iterrows()
-        ]
-        for future in concurrent.futures.as_completed(futures):
-            station, epicentre, station_waveform = future.result()
-            stations.loc[station, "epicentre_distance"] = epicentre
-            i = station_index[station]
-
-            for component in range(3):
-                waveform[component, i] = station_waveform[:, component]
-
-    vs = velocity_model.model["Vs"].iloc[0] * 1000
-    stations["vs"] = vs
-
-    ds = create_hf_dataset(
-        waveform=waveform,
-        latitude=stations["latitude"],
-        longitude=stations["longitude"],
-        names=stations.index,
-        epicentre_distance=stations["epicentre_distance"],
-        seed=stations["seed"],
-        vref=stations["vs"],
-        dt=resolution.dt,
-        start_sec=hf_config.t_sec,
+    sources = list(
+        SourceConfig.read_from_realisation(realisation_ffp).source_geometries
     )
-    ds.to_netcdf(out_file, engine="h5netcdf")
+    config = _build_config(hf_config, rupture_velocity, domain_parameters, sources)
+    simulator = Simulator(
+        _build_slip_model(
+            stoch_ffp,
+            rupture_velocity.for_sources(sources),
+            config.source.rupture_velocity.sigma,
+        ),
+        _build_velocity_model(velocity_model_1d),
+        config,
+    )
+    dt = config.record.dt
+
+    # float32 throughout: this mirrors how the simulation truncates duration/dt to a
+    # sample count, so the dask template matches what comes back. Rounding instead
+    # overcounts by one whenever duration/dt has a fractional part >= 0.5.
+    nt = int(np.float32(domain_parameters.duration) / np.float32(dt))
+    # The record starts at the origin time. This was a configurable `t_sec` that every
+    # realisation set to zero.
+    time = time_axis(np.arange(nt) * dt, metadata.event_time)
+
+    num_workers = utils.get_available_cores()
+    memory_chunk = TARGET_CHUNK_BYTES // (len(COMPONENTS) * nt * np.float32().itemsize)
+    chunk_size = max(1, min(memory_chunk, -(-len(stations) // (4 * num_workers))))
+    logger = log_utils.get_logger(__name__)
+    logger.info(
+        "concurrency settings",
+        num_workers=num_workers,
+        memory_bound_stations=memory_chunk,
+        chunk_size=chunk_size,
+    )
+    with (
+        dask.config.set(scheduler="threads", num_workers=num_workers),
+        TqdmCallback(desc="Station chunks"),
+    ):
+        template = xr.DataArray(
+            da.empty(
+                (len(Component), len(stations), nt),
+                dtype=np.float32,
+                chunks=(len(Component), chunk_size, nt),
+            ),
+            dims=["component", "station", "time"],
+            coords={
+                "component": list(Component),
+                "station": stations.index,
+                "time": time,
+            },
+        )
+
+        station_inputs = stations.to_xarray().chunk({"station": chunk_size})
+        waveform = station_inputs.map_blocks(
+            _simulate_chunk,
+            template=template,
+            kwargs={"time": time, "simulator": simulator},
+        ).rename("waveform")
+
+        # The Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
+        station_inputs["vref"] = xr.full_like(
+            station_inputs["latitude"], velocity_model_1d.vs30
+        )
+        dataset = xr.merge(
+            [
+                waveform,
+                station_inputs[
+                    [
+                        "latitude",
+                        "longitude",
+                        "seed",
+                        "vref",
+                        "kappa_s",
+                        "q_frequency_exponent",
+                    ]
+                ],
+            ]
+        )
+        dataset.attrs = {
+            "start_sec": 0.0,
+            "dt": dt,
+            "nt": nt,
+            "units": "cm/s^2",
+        }
+        dataset.to_netcdf(out_file, engine="h5netcdf")
     realisations.append_log_entry(realisation_ffp)

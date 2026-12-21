@@ -21,21 +21,21 @@ A realisation file containing:
 
 Environment
 -----------
-Can be run in the cybershake container. Can also be run from your own computer using the `generate-rupture-propagation` command which is installed after running `pip install workflow@git+https://github.com/ucgmsim/workflow`.
+Can be run in the cybershake container. Can also be run from your own computer using the `generate-rupture-propagation` command which is installed after running `pip install ucgmsim-workflow@git+https://github.com/ucgmsim/workflow`.
 
 Usage
 -----
-`nshm2022-to-realisation REALISATION_FFP INTIAL_FAULT RAKES`
+`generate-rupture-propagation REALISATION_FFP INTIAL_FAULT RAKES`
 
 For More Help
 -------------
-See the output of `nshm2022-to-realisation --help`.
+See the output of `generate-rupture-propagation --help`.
 """
 
 import random
 from enum import StrEnum, auto
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated
 
 import numpy as np
 import typer
@@ -59,12 +59,17 @@ class RuptureStrategy(StrEnum):
 def generate_rupture_propagation(
     realisation_ffp: Annotated[Path, typer.Argument()],
     initial_fault: Annotated[str, typer.Argument()],
-    shypo: Annotated[Optional[float], typer.Option(min=0, max=1)] = None,
-    dhypo: Annotated[Optional[float], typer.Option(min=0, max=1)] = None,
+    shypo: Annotated[float | None, typer.Option(min=0, max=1)] = None,
+    dhypo: Annotated[float | None, typer.Option(min=0, max=1)] = None,
     strategy: Annotated[
         RuptureStrategy,
         typer.Option(case_sensitive=False),
     ] = RuptureStrategy.RANDOM,
+    min_connected_depth: Annotated[float, typer.Option(min=0)] = 5.0,
+    jump_cutoff: Annotated[
+        float,
+        typer.Option(min=0),
+    ] = 15,
 ) -> None:
     """Generate a likely rupture propagation for a given set of sources.
 
@@ -75,12 +80,19 @@ def generate_rupture_propagation(
     initial_fault : str
         The initial rupture fault.
     shypo : float, optional
-        Hypocentre s-coordinates.
+        Hypocentre s-coordinates. Must be given with `dhypo`.
     dhypo : float, optional
-        Hypocentre d-coordinates.
+        Hypocentre d-coordinates. Must be given with `shypo`.
     strategy : RuptureStrategy
         The rupture propagation strategy to use. Default is `RuptureStrategy.RANDOM`.
+    min_connected_depth : float, optional
+        The depth to measure the fault distance. Defaults to 5km.
+    jump_cutoff : float, optional
+        The maximum jump distance between faults in km.
     """
+    if (shypo is None) != (dhypo is None):
+        raise typer.BadParameter("The options shypo and dhypo must be given together.")
+
     seeds = realisations.Seeds.read_from_realisation_or_random(realisation_ffp)
     source_config = realisations.SourceConfig.read_from_realisation(realisation_ffp)
     faults = source_config.source_geometries
@@ -101,12 +113,13 @@ def generate_rupture_propagation(
         faults,
         initial_source=initial_fault,
         strategy=strategy,  # type: ignore
+        jump_impossibility_limit_distance=round(jump_cutoff * 1000),
     )
 
     rupture_propagation_config = realisations.RupturePropagationConfig(
         rupture_causality_tree=rupture_causality_tree,
         jump_points=rupture_propagation.jump_points_from_rupture_tree(
-            faults, rupture_causality_tree
+            faults, rupture_causality_tree, min_depth=min_connected_depth
         ),
         hypocentre=hypocentre,
     )

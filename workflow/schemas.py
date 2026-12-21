@@ -7,16 +7,32 @@ for a description of realisations and the schemas.
 """
 
 import dataclasses
+import datetime
+import functools
+import itertools
+import math
 from enum import IntEnum, StrEnum
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+from nzcvm.coordinates import Coordinate
 from schema import And, Literal, Optional, Or, Schema, Use
 
+import gm_models
+from gm_models.constants import TectType
 from IM import im_calculation
+from site_calculation.backarc import BackarcModel
 from source_modelling import rupture_propagation, sources
-from velocity_modelling.bounding_box import BoundingBox
+from workflow import crs as realisation_crs
+from workflow import region as realisation_region
+from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
+
+if TYPE_CHECKING:
+    from nzcvm.config.grids.terrain import Decay
+    from nzcvm.config.layers import LayerConfig
 
 
 class Stype(StrEnum):
@@ -30,6 +46,13 @@ class Stype(StrEnum):
     ucsb_varT1 = "ucsb-varT1"  # noqa: N815
     cos = "cos"
     seki = "seki"
+
+
+class SiteAmpModel(StrEnum):
+    """Site amplification models for broadband simulation."""
+
+    CB2014 = "cb2014"
+    BA2018 = "ba2018"
 
 
 class KModel(IntEnum):
@@ -106,44 +129,70 @@ class PointSourceParams:
 # Accordingly, the most trivial of these functions lack docstrings.
 
 
-def _is_positive(x: float) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+def _is_positive(x: float) -> bool:
     return x > 0
 
 
-def _is_non_negative(x: float) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+def _is_non_negative(x: float) -> bool:
     return x >= 0
 
 
-def _is_valid_latitude(latitude: float) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+def _is_valid_latitude(latitude: float) -> bool:
     return -90 <= latitude <= 90
 
 
-def _is_valid_longitude(longitude: float) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+def _is_valid_longitude(longitude: float) -> bool:
     return -180 <= longitude <= 180
 
 
 def _is_plausible_magnitude(
     magnitude: float,
-) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+) -> bool:
     return magnitude < 11
 
 
-def _is_valid_degrees(degrees: float) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+def _is_valid_degrees(degrees: float) -> bool:
     return -360 <= degrees <= 360
 
 
 def _is_valid_local_coordinate(
     coordinate: float,
-) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+) -> bool:
     return 0 <= coordinate <= 1
 
 
-def _is_valid_bearing(bearing: float) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+def _is_valid_bearing(bearing: float) -> bool:
     return 0 <= bearing <= 360
 
 
-def _is_proportion(x: float | int) -> bool:  # noqa: D103 # numpydoc ignore=GL08
+def _is_valid_dip(dip: float) -> bool:
+    return 0 <= dip <= 90
+
+
+def _is_proportion(x: float) -> bool:
     return 0 <= x <= 1
+
+
+def _is_depth_profile(profile: dict) -> bool:
+    """Check that a depth profile can be interpolated.
+
+    Parameters
+    ----------
+    profile : dict
+        The profile, with `depth_km` and `values` lists.
+
+    Returns
+    -------
+    bool
+        True if `depth_km` is non-empty and strictly increasing, with one
+        value for each depth.
+    """
+    depths = profile["depth_km"]
+    return (
+        len(depths) > 0
+        and len(depths) == len(profile["values"])
+        and all(a < b for a, b in itertools.pairwise(depths))
+    )
 
 
 def _is_correct_corner_shape(corners: np.ndarray) -> bool:
@@ -297,14 +346,18 @@ POINT_SCHEMA = Schema(
                 "strike", description="The strike bearing of the point source"
             ): And(NUMBER, _is_valid_bearing),
             Literal("dip", description="The dip angle of the point source"): And(
-                NUMBER, _is_valid_bearing
+                NUMBER, _is_valid_dip
             ),
             Literal(
                 "dip_dir", description="The dip direction bearing of the point source"
             ): And(NUMBER, _is_valid_bearing),
         },
+        # The section's CRS is a sibling of its sources, so each source
+        # validates to a function that builds it in that CRS (see
+        # `SOURCE_SCHEMA`).
         Use(
-            lambda schema: sources.Point.from_lat_lon_depth(
+            lambda schema: functools.partial(
+                sources.Point.from_lat_lon_depth,
                 schema["coordinates"],
                 length_m=schema["length"],
                 width_m=schema["width"],
@@ -332,7 +385,11 @@ PLANE_SCHEMA = Schema(
                 _has_non_negative_depth,
             ),
         },
-        Use(lambda schema: sources.Plane.from_corners(schema["corners"])),
+        Use(
+            lambda schema: functools.partial(
+                sources.Plane.from_corners, schema["corners"]
+            )
+        ),
     )
 )
 
@@ -355,14 +412,76 @@ FAULT_SCHEMA = Schema(
                 ),
             ),
         },
-        Use(lambda schema: sources.Fault.from_corners(schema["corners"])),
+        Use(
+            lambda schema: functools.partial(
+                sources.Fault.from_corners, schema["corners"]
+            )
+        ),
     )
 )
 
 
+def _crs_key(section: str) -> Optional:
+    """The optional `crs` key of a section with projected geometry."""
+    return Optional(
+        Literal(
+            "crs",
+            description=f"The projected CRS, in metres, the {section} are projected"
+            " into: an authority code such as EPSG:2193 (NZTM2000, the default), or"
+            " WKT. Positions in the section stay in latitude and longitude.",
+        ),
+        # Defaults are not validated, so this is the parsed CRS.
+        default=realisation_crs.DEFAULT_CRS,
+    )
+
+
+CRS_SCHEMA = And(str, Use(realisation_crs.parse_crs))
+"""A CRS as a section stores it, read with `workflow.crs.parse_crs`."""
+
 SOURCE_SCHEMA = Schema(
-    {"source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)}}
+    And(
+        {
+            _crs_key("sources"): CRS_SCHEMA,
+            "source_geometries": {str: Or(POINT_SCHEMA, PLANE_SCHEMA, FAULT_SCHEMA)},
+        },
+        # Each source validated to a builder; build it in the section's CRS.
+        Use(
+            lambda section: {
+                "crs": section["crs"],
+                "source_geometries": {
+                    name: build(crs=section["crs"])
+                    for name, build in section["source_geometries"].items()
+                },
+            }
+        ),
+    )
 )
+
+
+def _with_segments(section: Schema, table: dict | None = None) -> Schema:
+    """A section's schema with optional `segments`: each source's own `table` by name.
+
+    The table is the section's with every key optional when not given.
+    """
+    return Schema(
+        section.schema
+        | {
+            Optional(
+                Literal(
+                    "segments",
+                    description="Each source's own values, by source name, over the section's",
+                )
+            ): {str: _partial(section.schema) if table is None else table}
+        }
+    )
+
+
+def _partial(table: dict) -> dict:
+    """A section's table with every key optional, its nested tables' too."""
+    return {
+        Optional(key): _partial(value) if isinstance(value, dict) else value
+        for key, value in table.items()
+    }
 
 
 POINT_SOURCE_PARAMS_SCHEMA = Schema(
@@ -389,38 +508,40 @@ POINT_SOURCE_PARAMS_SCHEMA = Schema(
     )
 )
 
-RUPTURE_VELOCITY_SCHEMA = Schema(
-    {
-        Literal("rvfrac", description="Rupture velocity factor (rupture : Vs)"): And(
-            NUMBER, _is_positive
-        ),
-        Literal("rvfrac_shal", description="Rupture velocity at shallow depths"): And(
-            NUMBER, _is_positive
-        ),
-        Literal("rvfrac_deep", description="Rupture velocity at depth"): And(
-            NUMBER, _is_positive
-        ),
-        Literal(
-            "rvfrac_slip_sig",
-            description="Rupture velocity fraction slip sigma (null = disabled).",
-        ): Or(And(NUMBER, _is_non_negative), None),
-        Literal(
-            "shallow_depth",
-            description="Shallow transition depth.",
-        ): And(NUMBER, _is_positive),
-        Literal(
-            "shallow_transition_range",
-            description="Shallow transition depth transition range.",
-        ): And(NUMBER, _is_positive),
-        Literal(
-            "deep_depth",
-            description="Deep transition depth.",
-        ): And(NUMBER, _is_positive),
-        Literal(
-            "deep_transition_range",
-            description="Deep transition depth transition range.",
-        ): And(NUMBER, _is_positive),
-    }
+RUPTURE_VELOCITY_SCHEMA = _with_segments(
+    Schema(
+        {
+            Literal(
+                "rvfrac", description="Rupture velocity factor (rupture : Vs)"
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "rvfrac_shal", description="Rupture velocity at shallow depths"
+            ): And(NUMBER, _is_positive),
+            Literal("rvfrac_deep", description="Rupture velocity at depth"): And(
+                NUMBER, _is_positive
+            ),
+            Literal(
+                "rvfrac_slip_sig",
+                description="Rupture velocity fraction slip sigma (null = disabled).",
+            ): Or(And(NUMBER, _is_non_negative), None),
+            Literal(
+                "shallow_depth",
+                description="Shallow transition depth.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "shallow_transition_range",
+                description="Shallow transition depth transition range.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "deep_depth",
+                description="Deep transition depth.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "deep_transition_range",
+                description="Deep transition depth transition range.",
+            ): And(NUMBER, _is_positive),
+        }
+    )
 )
 
 SRF_SCHEMA = Schema(
@@ -428,11 +549,15 @@ SRF_SCHEMA = Schema(
         Literal(
             "resolution", description="The resolution of the SRF discretisation."
         ): And(NUMBER, _is_positive),
+        Literal("dt", description="SRF temporal resolution (timestep)."): And(
+            NUMBER, _is_positive
+        ),
         Optional(
             Literal(
                 "point_source_params",
                 description="Parameters for point source approximation, if applicable",
-            )
+            ),
+            default=None,
         ): Or(None, POINT_SOURCE_PARAMS_SCHEMA),
         Literal(
             "side_taper",
@@ -880,17 +1005,32 @@ SRF_SCHEMA = Schema(
 )
 
 DOMAIN_SCHEMA = Schema(
-    {
-        Literal("domain", description="The corners of the simulation domain."): And(
-            LAT_LON_SCHEMA, Use(BoundingBox.from_wgs84_coordinates)
+    And(
+        {
+            _crs_key("domain corners"): CRS_SCHEMA,
+            # A function of the section's CRS, like the sources.
+            Literal("domain", description="The corners of the simulation domain."): And(
+                LAT_LON_SCHEMA,
+                Use(
+                    lambda corners: functools.partial(
+                        BoundingBox.from_wgs84_coordinates, corners
+                    )
+                ),
+            ),
+            Literal("depth", description="The depth of the model (in km)"): And(
+                NUMBER, _is_positive
+            ),
+            Literal(
+                "duration", description="The duration of the simulation (in seconds)"
+            ): And(NUMBER, _is_positive),
+        },
+        Use(
+            lambda section: (
+                {key: value for key, value in section.items() if key != "crs"}
+                | {"domain": section["domain"](crs=section["crs"])}
+            )
         ),
-        Literal("depth", description="The depth of the model (in km)"): And(
-            NUMBER, _is_positive
-        ),
-        Literal(
-            "duration", description="The duration of the simulation (in seconds)"
-        ): And(NUMBER, _is_positive),
-    }
+    )
 )
 
 RAKE_SCHEMA = Schema(
@@ -957,6 +1097,51 @@ VELOCITY_MODEL_SCHEMA = Schema(
     }
 )
 
+
+def _build_layer(config: dict) -> "LayerConfig":
+    """Build a layer from a config dictionary"""
+
+    # NOTE: This method exists because the LayerConfig import is relatively
+    # expensive. This is because of the plugin based system nzcvm uses for layer
+    # configs and mashumaro compiling all the serialisation logic. We import
+    # lazily here to only pay for the cost of the import when we actually need
+    # it. Review this once Python 3.15 drops with lazy imports.
+    from nzcvm.config.layers import LayerConfig
+
+    # nzcvm derives some layer fields from the layer type (`provides` and
+    # `requires`: the coordinates a layer supplies to, or needs from, earlier
+    # layers), and since 2026.10.1 rejects them as input. Realisations written
+    # before then carry them, so drop them rather than fail to read those.
+    derived = {
+        field.name for field in dataclasses.fields(LayerConfig) if not field.init
+    }
+    return LayerConfig.from_dict(
+        {key: value for key, value in config.items() if key not in derived}
+    )
+
+
+def _build_decay(config: dict) -> "Decay":
+    """Build a terrain decay from a config dictionary."""
+    # Imported lazily, like `LayerConfig` in `_build_layer`.
+    from nzcvm.config.grids.terrain import Decay
+
+    return Decay.from_dict(config)
+
+
+NZCVM_SCHEMA = Schema(
+    {
+        Literal("layers"): [Use(_build_layer)],
+        Literal("chunks"): Or({}, {Use(Coordinate): int}),
+        Literal("surface"): Use(Path),
+        Literal(
+            "decay",
+            description=(
+                "The SW4 grid's terrain decay. null runs SW4 with topography;"
+                " any decay runs it without, on the flat nominal model."
+            ),
+        ): Or(None, Use(_build_decay)),
+    }
+)
 SEED_SCHEMA = Schema(
     {
         Literal("genslip_seed", description="The random seed passed to genslip."): int,
@@ -971,7 +1156,7 @@ SEED_SCHEMA = Schema(
         Literal(
             "rupture_propagation_seed", description="Seed for rupture propagation"
         ): int,
-        Literal("hf_seed", description="HF seed."): int,
+        Literal("hf_seed", description="HF seed."): And(int, _is_non_negative),
     }
 )
 
@@ -993,11 +1178,35 @@ VELOCITY_MODEL_1D_SCHEMA = Schema(
     }
 )
 
+HF_VELOCITY_MODEL_1D_SCHEMA = Schema(
+    {
+        **VELOCITY_MODEL_1D_SCHEMA.schema,
+        Optional(
+            Literal(
+                "vs_moho",
+                description="Shear velocity at which to truncate the model at the Moho (km/s)",
+            ),
+            default=999.9,
+        ): And(NUMBER, _is_positive),
+    }
+)
+
 REALISATION_METADATA_SCHEMA = Schema(
     {
         Literal("name", description="The name of the realisation"): str,
         Literal("version", description="The version of the realisation format"): Or(
             "1"
+        ),
+        Optional(
+            Literal(
+                "region",
+                description="The region of the realisation, a region_geo key such as nz (New Zealand, the default). Its land mask bounds the domain and its back-arc polygon locates back-arc stations.",
+            ),
+            default=realisation_region.DEFAULT_REGION,
+        ): And(
+            str,
+            lambda region: region and region == region.lower(),
+            error="region must be a lowercase region_geo key, such as nz",
         ),
         Optional(
             Literal(
@@ -1008,70 +1217,184 @@ REALISATION_METADATA_SCHEMA = Schema(
         Literal(
             "defaults_version", description="Simulation default parameters version."
         ): And(str, Use(DefaultsVersion)),
+        Optional(
+            Literal(
+                "event_time",
+                description="The event origin time, as a timezone-aware ISO 8601 timestamp. When set, waveform time axes are timestamps rather than seconds from the origin.",
+            )
+        ): Or(
+            None,
+            And(
+                str,
+                Use(datetime.datetime.fromisoformat),
+                lambda event_time: event_time.tzinfo is not None,
+                error="event_time must be an ISO 8601 timestamp with a UTC offset",
+            ),
+        ),
     }
 )
 
-HF_CONFIG_SCHEMA = Schema(
+_RUPTURE_GENERATOR_TABLE = {str: object}
+"""One of the rupture generator's own tables, which its decoder checks key by key."""
+
+JUMP_REACHES = ("sampled", "reference")
+"""The jump model's reaches: the generator's `[propagation.model]` `reach`."""
+
+RUPTURE_PROPAGATIONS = ("predetermined", "sampled", "likeliest")
+"""Where the rupture's tree comes from: the generator's `[propagation]` `type`."""
+
+RUPTURE_GENERATION_SCHEMA = _with_segments(
+    Schema(
+        {
+            Literal(
+                "spacing_km",
+                description="Subfault size (km). Not the simulation grid spacing.",
+            ): And(NUMBER, _is_positive),
+            Literal(
+                "slip", description="The slip field ([slip])"
+            ): _RUPTURE_GENERATOR_TABLE,
+            Literal("rise", description="Rise time ([rise])"): _RUPTURE_GENERATOR_TABLE,
+            Literal("rake", description="Rake ([rake])"): _RUPTURE_GENERATOR_TABLE,
+            Literal(
+                "perturbation",
+                description="Onset displacement off the coherent front ([perturbation])",
+            ): _RUPTURE_GENERATOR_TABLE,
+            Literal(
+                "pulse", description="Slip-rate sampling and shape ([pulse])"
+            ): _RUPTURE_GENERATOR_TABLE,
+            Literal(
+                "jump",
+                description="How readily the rupture crosses between faults ([propagation.model])",
+            ): {
+                Optional(
+                    Literal(
+                        "reach",
+                        description="Draw the widest gap each jump crosses, or take its mean: where each child fault starts no longer depends on the jump's random stream (sampled when absent)",
+                    )
+                ): Or(*JUMP_REACHES),
+                # Optional, so a table that only sets `reach` is still a table.
+                Optional(str): object,
+            },
+            Optional(
+                Literal(
+                    "propagation",
+                    description="Which fault triggers which ([propagation] type): the realisation's causality tree (predetermined), a tree drawn from the jump model with the seed (sampled), or the jump model's likeliest tree",
+                ),
+                default="predetermined",
+            ): Or(*RUPTURE_PROPAGATIONS),
+            Optional(
+                Literal(
+                    "roughness",
+                    description="A self-affine rough fault surface ([roughness]): smooth when absent or empty, amplitude_ratio 0.005 is Graves & Pitarka's",
+                )
+            ): _RUPTURE_GENERATOR_TABLE,
+        }
+    ),
+    # The generator's `[segments.<name>]`, less `speed`, which `rupture_velocity` gives.
     {
-        Literal("nbu", description="Unknown!"): int,
-        Literal("ift", description="Unknown!"): int,
-        Literal("flo", description="Unknown!"): NUMBER,
-        Literal("fhi", description="Unknown!"): NUMBER,
-        Literal("nl_skip", description="Skip empty lines in input?"): int,
-        Literal("vp_sig", description="Unknown!"): NUMBER,
-        Literal("vsh_sig", description="Unknown!"): NUMBER,
-        Literal("rho_sig", description="Unknown!"): NUMBER,
-        Literal("qs_sig", description="Unknown!"): NUMBER,
-        Literal("ic_flag", description="Unknown!"): bool,
-        Literal("velocity_name", description="Unknown!"): str,
-        Literal("t_sec", description="High frequency output start time."): And(
-            NUMBER, _is_non_negative
-        ),
-        Literal("sdrop", description="Stress drop average (bars)"): NUMBER,
-        Literal("rayset", description="ray types 1: direct, 2: moho"): [Or(1, 2)],
-        Literal(
-            "no_siteamp", description="Disable BJ97 site amplification factors"
-        ): bool,
-        Literal("fmax", description="Max simulation frequency"): And(
-            NUMBER, _is_positive
-        ),
-        Literal("kappa", description="Unknown!"): NUMBER,
-        Literal("qfexp", description="Q frequency exponent"): NUMBER,
-        Literal("czero", description="C0 coefficient"): NUMBER,
-        Literal("calpha", description="Ca coefficient"): NUMBER,
-        Literal("mom", description="Seimic moment (or null, to infer value)"): Or(
-            NUMBER, None
-        ),
-        Literal("rupv", description="Rupture velocity (or binary default)"): Or(
-            NUMBER, None
-        ),
-        Literal("site_specific", description="Enable site-specific calculation"): bool,
-        Literal("vs_moho", description="vs of moho layer"): NUMBER,
-        Literal("fa_sig1", "Fourier amplitude uncertainty (1)"): NUMBER,
-        Literal("fa_sig2", description="Fourier amplitude uncertainty (2)"): NUMBER,
-        Literal("rv_sig1", description="Rupture velocity uncertainty"): And(
-            NUMBER, _is_non_negative
-        ),
-        Literal(
-            "path_dur",
-            description="path duration model. 0: GP2010, 1: WUS modification trail/errol, 2: ENA modificiation trial/error"
-            ", 11: WUS formutian of BT2014, 12: ENA formulation of BT2015. Models 11 and 12 overpredict for multiple rays.",
-        ): Or(0, 1, 2, 11, 12),
-        Literal("dpath_pert", description="Log of path duration multiplier"): NUMBER,
-        Literal(
-            "stress_parameter_adjustment_tect_type",
-            description="Adjustment option 0 = off, 1 = active tectonic, 2 = stable continent",
-        ): Or(0, 1, 2),
-        Literal(
-            "stress_parameter_adjustment_target_magnitude",
-            description="Target magnitude (or inferred if null)",
-        ): Or(NUMBER, None),
-        Literal(
-            "stress_parameter_adjustment_fault_area", "Fault area (or inferred if null)"
-        ): Or(NUMBER, None),
-        Literal("stoch_dx", description="Stoch file dx"): And(NUMBER, _is_positive),
-        Literal("stoch_dy", description="Stoch file dy"): And(NUMBER, _is_positive),
-    }
+        Optional(table): _RUPTURE_GENERATOR_TABLE
+        for table in ("slip", "rise", "rake", "perturbation", "roughness")
+    },
+)
+
+HF_CONFIG_SCHEMA = _with_segments(
+    Schema(
+        {
+            Literal(
+                "source",
+                description="The earthquake source: radiation strength and rupture speed",
+            ): {
+                Literal(
+                    "stress_drop_bars",
+                    description="Brune stress parameter: one value, or a profile interpolated at each subfault's depth",
+                ): Or(
+                    And(NUMBER, _is_positive),
+                    And(
+                        {"depth_km": [NUMBER], "values": [And(NUMBER, _is_positive)]},
+                        _is_depth_profile,
+                    ),
+                ),
+                Literal(
+                    "corner_frequency_constant",
+                    description="c0 of Graves & Pitarka eq. 13",
+                ): NUMBER,
+                Literal(
+                    "corner_frequency_alpha",
+                    description="c_alpha of the alpha_T adjustment",
+                ): NUMBER,
+                Literal(
+                    "rupture_velocity", description="Depth-dependent rupture taper"
+                ): {
+                    Literal(
+                        "sigma", description="Log-normal scatter on the rupture factor"
+                    ): And(NUMBER, _is_non_negative),
+                },
+            },
+            Literal("path", description="Which rays, and how the medium attenuates"): {
+                Literal("rayset", description="ray types 1: direct, 2: moho"): [
+                    Or(1, 2)
+                ],
+                Literal(
+                    "path_duration_model",
+                    description="0: GP2010, 1: WUS, 2: ENA, 11: BT2014, 12: BT2015",
+                ): Or(0, 1, 2, 11, 12),
+            },
+            Literal("site", description="The near-surface"): {
+                Literal("fmax_hz", description="High-frequency cutoff"): And(
+                    NUMBER, _is_positive
+                ),
+            },
+            Literal("record", description="The shape of the record to produce"): {
+                Literal("dt", description="Sample interval (s)"): And(
+                    NUMBER, _is_positive
+                ),
+            },
+        }
+    )
+)
+
+
+def _stoch_bounds_contain_target(config: dict[str, float | None]) -> bool:
+    for axis in ("dx", "dy"):
+        target = config[f"stoch_target_{axis}"]
+        lower = config[f"stoch_min_{axis}"]
+        upper = config[f"stoch_max_{axis}"]
+        assert target is not None and lower is not None
+        if not lower <= target <= (math.inf if upper is None else upper):
+            return False
+    return True
+
+
+STOCH_CONFIG_SCHEMA = Schema(
+    And(
+        {
+            Literal("stoch_target_dx", description="Preferred stoch file dx"): And(
+                NUMBER, _is_positive, math.isfinite
+            ),
+            Literal("stoch_min_dx", description="Smallest allowed stoch file dx"): And(
+                NUMBER, _is_non_negative
+            ),
+            Literal(
+                "stoch_max_dx",
+                description="Largest allowed stoch file dx, or None for no limit",
+            ): Or(None, And(NUMBER, _is_positive, math.isfinite)),
+            Literal("stoch_target_dy", description="Preferred stoch file dy"): And(
+                NUMBER, _is_positive, math.isfinite
+            ),
+            Literal("stoch_min_dy", description="Smallest allowed stoch file dy"): And(
+                NUMBER, _is_non_negative
+            ),
+            Literal(
+                "stoch_max_dy",
+                description="Largest allowed stoch file dy, or None for no limit",
+            ): Or(None, And(NUMBER, _is_positive, math.isfinite)),
+            Literal(
+                "stoch_padding_weight",
+                description="Cost of a padded cell, in cells of drift from the target resolution",
+            ): And(NUMBER, _is_non_negative, math.isfinite),
+        },
+        _stoch_bounds_contain_target,
+    )
 )
 
 EMOD3D_PARAMETERS_SCHEMA = Schema(
@@ -1150,7 +1473,19 @@ BROADBAND_PARAMETERS_SCHEMA = Schema(
         Literal("fmin", description="fmin for site amplification"): And(
             NUMBER, _is_non_negative
         ),
-        "site_amp_version": str,
+        Literal("fhightop", description="fhightop for site amplification"): And(
+            NUMBER, _is_non_negative
+        ),
+        Literal("fmax", description="fmax for site amplification"): And(
+            NUMBER, _is_non_negative
+        ),
+        "site_amp_version": Use(SiteAmpModel),
+        Optional(
+            Literal(
+                "backarc_model",
+                description="Back-arc attenuation applied to the HF at stations in the back-arc (none when absent)",
+            )
+        ): Use(BackarcModel),
     }
 )
 
@@ -1166,6 +1501,31 @@ INTENSITY_MEASURE_CALCUATION_PARAMETERS = Schema(
         Literal("fas_frequencies", description="Fourier spectrum frequencies"): And(
             [And(NUMBER, _is_positive)], Use(np.array)
         ),
+    }
+)
+
+
+GROUND_MOTION_MODELS = [
+    name
+    for name, value in vars(gm_models).items()
+    if isinstance(value, gm_models.Model)
+] + ["NSHM2022"]
+"""The names of the `gm_models` models and logic trees a realisation can evaluate."""
+
+
+EMPIRICAL_PARAMETERS = Schema(
+    {
+        Literal(
+            "tect_type",
+            description="Tectonic type of the source (a gm_models.constants.TectType)",
+        ): And(str, Use(str.upper), Use(TectType)),
+        Literal(
+            "models",
+            description=(
+                "Ground motion models or ground motion model logic trees to "
+                f"evaluate (any of {', '.join(GROUND_MOTION_MODELS)})"
+            ),
+        ): [Or(*GROUND_MOTION_MODELS)],
     }
 )
 
@@ -1204,5 +1564,52 @@ RESOLUTION_SCHEMA = Schema(
         Literal("resolution", description="Simulation spatial resolution."): And(
             NUMBER, _is_positive
         )
+    }
+)
+
+REFINEMENT_SCHEMA = Schema(
+    {
+        Literal(
+            "resolution", description="Vertical mesh resolution in this layer."
+        ): And(NUMBER, _is_positive),
+        Literal(
+            "bottom", description="Bottom depth of this refinement layer (m)."
+        ): And(NUMBER, _is_positive),
+    }
+)
+
+REFINEMENTS_SCHEMA = Schema(
+    {
+        Literal(
+            "refinements",
+            description="List of vertical mesh refinements from top to bottom.",
+        ): [REFINEMENT_SCHEMA],
+        Literal(
+            "unbounded_refinement_resolution",
+            description="Resolution below the last refinement layer.",
+        ): And(NUMBER, _is_positive),
+    }
+)
+
+SW4_COMMAND_SCHEMA = Schema(
+    {
+        "name": str,
+        # No schema default: SW4Command's default_factory gives each command its own dict.
+        Optional("parameters"): {Optional(str): Or(str, int, float, bool, None)},
+    }
+)
+
+SW4_PARAMETERS_SCHEMA = Schema(
+    {
+        Literal("verbose", description="Fileio verbosity level."): int,
+        Literal("printcycle", description="Output fileio print cycle."): int,
+        Literal(
+            "nz_min",
+            description="Minimum vertical cells in each refinement layer.",
+        ): int,
+        Literal(
+            "commands",
+            description="SW4 input file commands (grid, supergrid, attenuation, etc.).",
+        ): [SW4_COMMAND_SCHEMA],
     }
 )

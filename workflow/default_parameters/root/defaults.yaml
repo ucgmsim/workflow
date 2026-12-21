@@ -61,40 +61,30 @@ emod3d:
   zseis: 0
   pertbfile: none.pertb
 hf:
-  nbu: 4
-  ift: 0
-  flo: 0.02
-  fhi: 19.9
-  nl_skip: -99
-  vp_sig: 0.0
-  vsh_sig: 0.0
-  rho_sig: 0.0
-  qs_sig: 0.0
-  ic_flag: true
-  velocity_name: "-1"
-  t_sec: 0.0
-  sdrop: 50.0
-  rayset: [1]
-  no_siteamp: false
-  fmax: 10.0
-  kappa: 0.045
-  qfexp: 0.6
-  czero: 2.1
-  calpha: -99.0
-  mom: null
-  rupv: null
-  site_specific: false
-  vs_moho: 999.9
-  fa_sig1: 0.0
-  fa_sig2: 0.0
-  rv_sig1: 0.1
-  path_dur: 11
-  dpath_pert: 0.0
-  stress_parameter_adjustment_tect_type: 0
-  stress_parameter_adjustment_target_magnitude: null
-  stress_parameter_adjustment_fault_area: null
-  stoch_dx: 2.0
-  stoch_dy: 2.0
+  source:
+    stress_drop_bars: 50.0
+    corner_frequency_constant: 2.1
+    corner_frequency_alpha: 0.1
+    rupture_velocity:
+      sigma: 0.1
+  path:
+    rayset: [1]
+    path_duration_model: 11
+  site:
+    fmax_hz: 10.0
+  record:
+    dt: 0.01
+stoch:
+  stoch_target_dx: 2.0
+  stoch_min_dx: 0.0
+  stoch_max_dx: null
+  stoch_target_dy: 2.0
+  stoch_min_dy: 0.0
+  stoch_max_dy: null
+  # Matches srf2stoch's target_dx for a single plane. Any weight > 1.0 is
+  # equivalent there. With several planes, larger weights trade more drift
+  # from the target for less padding.
+  stoch_padding_weight: 2.0
 rupture_velocity:
   rvfrac: 0.8
   rvfrac_shal: 0.6
@@ -163,6 +153,7 @@ srf:
   read_erf: false
   read_gsf: true
   resolution: 0.1
+  dt: 0.005
   risetime_coef: 1.6
   risetimedep: 6.5
   risetimedep_range: 1.5
@@ -223,13 +214,414 @@ srf:
     risetimefac: 1.0
     risetimedep: 0.0
     inittime: 0.0
+# The rupture generator's own tables, read by generate-rupture and passed to it
+# unchanged. They restate `srf:` above, the genslip v5.6.2 flags realisation-to-srf
+# passes, in the generator's terms; the genslip flag each value stands for is named
+# beside it. The geometry, hypocentre, medium, magnitudes, rakes, causality tree and seed
+# come from the rest of the realisation, and the rupture-speed profile from
+# `rupture_velocity:`, as genslip had them.
+#
+# The correlation lengths are the generator's own defaults, and none are set here: slip
+# takes Graves & Pitarka's hybrid as genslip v5.6.3 configures it (Suzuki et al. (2022)
+# above 5 km, Mai & Beroza (2002) below 8 km), and rake and the onset perturbation take
+# Mai & Beroza (2002) everywhere. A `noise` list in `slip`, `rake` or `perturbation`
+# overrides them, as the generator's `[[<model>.noise]]` does. Like genslip, the
+# generator draws patches 2 pi shorter than these relations' published lengths.
+#
+# The mean rise time and its power of slip are the generator's defaults too: genslip
+# v5.6.3's risetime_coef_savg and rtime2slip_exp, which scale the mean with the mean
+# slip and make rise time proportional to slip. `srf.risetime_coef` scales the mean with
+# the moment, as genslip did before v5.6.3, and has no counterpart here.
+rupture_generation:
+  # srf.resolution.
+  spacing_km: 0.1
+  slip:
+    # slip_sigma. genslip clips a normal field at zero (truncate_zero_slip); this
+    # draws from a normal truncated at zero with the same spread, so no subfault
+    # has zero slip.
+    family: truncated_normal
+    coefficient_of_variation: 0.75
+    side_taper: 0.02
+    top_taper: 0.0
+    bottom_taper: 0.0
+  rise:
+    correlation: 0.9 # rtime1_scor
+    # rtime1_sigma, which defaults to slip_sigma. genslip clips this field at zero
+    # too, and floors the zeros to a one-sample pulse; as for slip, this draws from a
+    # normal truncated at zero with the same spread instead.
+    family: truncated_normal
+    coefficient_of_variation: 0.75
+    # risetimefac and deep_risetimefac across risetimedep +/- risetimedep_range and
+    # deep_risetimedep +/- deep_risetimedep_range. As in genslip, the deep taper (the
+    # last two points of a four-point profile) starts no shallower than the hypocentre
+    # on the fault the rupture starts on; generate-rupture moves it, and does the
+    # same to the rupture-speed taper from `rupture_velocity:`.
+    factor:
+      type: profile
+      depth_km: [5.0, 8.0, 15.0, 20.0]
+      values: [2.0, 1.0, 1.0, 2.0]
+    # rtime1_depth +/- rtime1_depth_range, which default to beta_shal_depth and
+    # beta_shal_depth_range: rise time follows slip exactly above 1 km, and is only
+    # correlated with it below 3 km.
+    slip_weight:
+      type: ramp
+      centre_km: 2.0
+      half_width_km: 1.0
+      shallow: 0.0
+      deep: 1.0
+  rake:
+    sigma_deg: 15.0 # rake_sigma
+  perturbation:
+    offset_s: 0.1 # -tsfac_bzero
+    coefficient: 0.5 # -tsfac_slope
+    correlation: 0.8 # tsfac1_scor
+    # How far the front travels before it carries the full displacement, in units of
+    # its spread. genslip has no counterpart: its displacement starts at full strength
+    # at the hypocentre.
+    blend_sigma: 4.0
+  pulse:
+    dt_s: 0.005 # srf.dt
+    # genslip's default stype, OliuP2, the Liu-Archuleta-Hartzell pulse with beta_shal,
+    # beta_mid and beta_deep across beta_shal_depth +/- beta_shal_depth_range and
+    # beta_mid_depth +/- beta_mid_depth_range.
+    beta:
+      type: profile
+      depth_km: [1.0, 3.0, 5.0, 8.0]
+      values: [0.5, 0.13, 0.13, 0.13]
+  # Where the front crosses from one fault to the next, which the generator finds from
+  # the parent's solved onsets. The realisation's jump points are not used, and genslip
+  # has no counterpart: realisation-to-srf delayed each child fault by the parent's onset
+  # at its jump point plus the gap at 3.5 km/s. Shaw & Dieterich (2007): a gap under
+  # delta_km is crossed for certain, wider ones with a probability decaying over d0_km,
+  # and none wider than max_jump_km.
+  #
+  # `reach` (absent, so "sampled") draws how far each jump reaches; "reference" takes
+  # that draw's mean, so where each child fault starts no longer depends on the jump's
+  # random stream.
+  #
+  # Which fault triggers which is `propagation` beside this table (absent, so
+  # "predetermined": the realisation's causality tree). "sampled" has the generator
+  # draw a tree from this model with the seed, and "likeliest" takes the model's
+  # likeliest tree; both root it at the realisation's hypocentre and ignore the
+  # realisation's tree.
+  jump:
+    d0_km: 3.0
+    delta_km: 1.0
+    max_jump_km: 15.0
+    probability_cap: 0.99
+    interior: false
+nzcvm:
+  surface: /nzcvm/resources/dem.zarr
+  # SW4 runs with topography. Set a decay (e.g. `{type: sleve, scale: 1000.0}`)
+  # and drop the `topography` command from `sw4.commands` to run without.
+  decay: null
+  chunks:
+    i: 256
+    j: 256
+  layers:
+    - clamps:
+        vs:
+          max: null
+          min: 500.0
+          # An unclamped velocity model would require a 200m -> 100m
+          # refinement at 5000m elevation to retain 8 PPW. By clamping to at
+          # least 1600 m/s, we trade a small amount of clamping in the
+          # velocity model (limited to small regions offshore, and the under
+          # constrained Palmerston North Pliocene) for a ~30% reduction in
+          # SW4 grid points.
+          # Every SW4 version refines by one rule: below this floor a grid
+          # of h = 1600 / (8 f) keeps 8 PPW (200 m at 1 Hz, 400 m at 0.5 Hz,
+          # 800 m at 0.25 Hz), and above it the grid is the 1 Hz run's 100 m
+          # scaled by 1 / f. So each version's fine-to-coarse transition sits
+          # at this floor's 3000 m, or at `nz_min` cells of the surface grid
+          # where that is deeper (0.25 Hz); move the floor and the
+          # refinements move with it. `tests/test_sw4.py` checks this.
+          # NOTE: nzcvm elevations are positive DOWN (metres below sea
+          # level), matching the SW4 refinement `bottom`.
+          floors:
+            - elevation: 3000.0
+              min: 1600.0
+        qs:
+          min: 0.05
+          max: 0.05
+          min_ref: "vs"
+          max_ref: "vs"
+        qp:
+          min: 2.0
+          max: 2.0
+          min_ref: "qs"
+          max_ref: "qs"
+
+      max_vp_vs_ratio: 4.0
+      min_vp_vs_ratio: 1.73
+      type: clamp
+    - type: backus
+      samples: 5
+    - coastline: /nzcvm/resources/coastline.wkb.gz
+      type: coastline
+    - basin_depth:
+        - bottom_depth: 0
+          distance: 0
+        - bottom_depth: 2000
+          distance: 20000
+        - bottom_depth: 3000
+          distance: 50000
+      model:
+        - alpha: 1.0
+          bottom_depth: 50
+          qp: 38.0
+          qs: 19.0
+          rho: 1810.0
+          vp: 1800.0
+          vs: 380.0
+        - alpha: 1.0
+          bottom_depth: 100
+          qp: 48.0
+          qs: 24.0
+          rho: 1810.0
+          vp: 1800.0
+          vs: 480.0
+        - alpha: 1.0
+          bottom_depth: 150
+          qp: 58.0
+          qs: 29.0
+          rho: 1810.0
+          vp: 1800.0
+          vs: 580.0
+        - alpha: 1.0
+          bottom_depth: 200
+          qp: 68.0
+          qs: 34.0
+          rho: 1810.0
+          vp: 1800.0
+          vs: 680.0
+        - alpha: 1.0
+          bottom_depth: 300
+          qp: 75.0
+          qs: 37.5
+          rho: 1810.0
+          vp: 1800.0
+          vs: 750.0
+        - alpha: 1.0
+          bottom_depth: 400
+          qp: 83.0
+          qs: 41.5
+          rho: 1810.0
+          vp: 1800.0
+          vs: 830.0
+        - alpha: 1.0
+          bottom_depth: 600
+          qp: 90.0
+          qs: 45.0
+          rho: 1860.0
+          vp: 1900.0
+          vs: 900.0
+        - alpha: 1.0
+          bottom_depth: 800
+          qp: 100.0
+          qs: 50.0
+          rho: 1920.0
+          vp: 2030.0
+          vs: 1000.0
+        - alpha: 1.0
+          bottom_depth: 1000
+          qp: 105.0
+          qs: 52.5
+          rho: 1970.0
+          vp: 2140.0
+          vs: 1050.0
+        - alpha: 1.0
+          bottom_depth: 1200
+          qp: 110.0
+          qs: 55.0
+          rho: 1990.0
+          vp: 2200.0
+          vs: 1100.0
+        - alpha: 1.0
+          bottom_depth: 1400
+          qp: 115.0
+          qs: 57.5
+          rho: 2060.0
+          vp: 2400.0
+          vs: 1150.0
+        - alpha: 1.0
+          bottom_depth: 1600
+          qp: 120.0
+          qs: 60.0
+          rho: 2150.0
+          vp: 2700.0
+          vs: 1200.0
+        - alpha: 1.0
+          bottom_depth: 1800
+          qp: 143.0
+          qs: 71.5
+          rho: 2220.0
+          vp: 3000.0
+          vs: 1430.0
+        - alpha: 1.0
+          bottom_depth: 2000
+          qp: 164.0
+          qs: 82.0
+          rho: 2280.0
+          vp: 3270.0
+          vs: 1640.0
+        - alpha: 1.0
+          bottom_depth: 2200
+          qp: 186.0
+          qs: 93.0
+          rho: 2320.0
+          vp: 3530.0
+          vs: 1860.0
+        - alpha: 1.0
+          bottom_depth: 2400
+          qp: 207.0
+          qs: 103.5
+          rho: 2360.0
+          vp: 3800.0
+          vs: 2070.0
+        - alpha: 1.0
+          bottom_depth: 2600
+          qp: 228.0
+          qs: 114.0
+          rho: 2400.0
+          vp: 4070.0
+          vs: 2280.0
+        - alpha: 1.0
+          bottom_depth: 2800
+          qp: 249.0
+          qs: 124.5
+          rho: 2440.0
+          vp: 4330.0
+          vs: 2490.0
+        - alpha: 1.0
+          bottom_depth: 3000
+          qp: 270.0
+          qs: 135.0
+          rho: 2480.0
+          vp: 4600.0
+          vs: 2700.0
+        - alpha: 1.0
+          bottom_depth: 3200
+          qp: 277.0
+          qs: 138.5
+          rho: 2490.0
+          vp: 4710.0
+          vs: 2770.0
+        - alpha: 1.0
+          bottom_depth: 3400
+          qp: 284.0
+          qs: 142.0
+          rho: 2510.0
+          vp: 4820.0
+          vs: 2840.0
+        - alpha: 1.0
+          bottom_depth: 3600
+          qp: 291.0
+          qs: 145.5
+          rho: 2520.0
+          vp: 4930.0
+          vs: 2910.0
+        - alpha: 1.0
+          bottom_depth: 3800
+          qp: 298.0
+          qs: 149.0
+          rho: 2540.0
+          vp: 5040.0
+          vs: 2980.0
+        - alpha: 1.0
+          bottom_depth: 4000
+          qp: 305.0
+          qs: 152.5
+          rho: 2560.0
+          vp: 5150.0
+          vs: 3050.0
+        - alpha: 1.0
+          bottom_depth: 4200
+          qp: 312.0
+          qs: 156.0
+          rho: 2580.0
+          vp: 5260.0
+          vs: 3120.0
+        - alpha: 1.0
+          bottom_depth: 4400
+          qp: 319.0
+          qs: 159.5
+          rho: 2600.0
+          vp: 5370.0
+          vs: 3190.0
+        - alpha: 1.0
+          bottom_depth: 4600
+          qp: 326.0
+          qs: 163.0
+          rho: 2610.0
+          vp: 5480.0
+          vs: 3260.0
+        - alpha: 1.0
+          bottom_depth: 4800
+          qp: 333.0
+          qs: 166.5
+          rho: 2630.0
+          vp: 5590.0
+          vs: 3330.0
+        - alpha: 1.0
+          bottom_depth: 5000
+          qp: 340.0
+          qs: 170.0
+          rho: 2660.0
+          vp: 5700.0
+          vs: 3400.0
+        - alpha: 1.0
+          bottom_depth: 8000
+          qp: 360.0
+          qs: 180.0
+          rho: 2720.0
+          vp: 6000.0
+          vs: 3600.0
+        - alpha: 1.0
+          bottom_depth: 12000
+          qp: 360.0
+          qs: 180.0
+          rho: 2720.0
+          vp: 6000.0
+          vs: 3600.0
+        - alpha: 1.0
+          bottom_depth: 27000
+          qp: 370.0
+          qs: 185.0
+          rho: 2830.0
+          vp: 6500.0
+          vs: 3700.0
+        - alpha: 1.0
+          bottom_depth: 39000
+          qp: 430.0
+          qs: 215.0
+          rho: 3120.0
+          vp: 7500.0
+          vs: 4300.0
+        - alpha: 1.0
+          bottom_depth: 9999999
+          qp: 460.0
+          qs: 230.0
+          rho: 3330.0
+          vp: 8100.0
+          vs: 4600.0
+      type: offshore
+    - depth_t: 350.0
+      type: ely
+      vs30: /nzcvm/resources/vs30.zarr
+    - model_globs:
+        - "*.zarr"
+      model_path: /nzcvm/models
+      type: query
+
 velocity_model:
   min_vs: 0.5
   ds_multiplier: 1.2
-  version: "2.07"
+  version: "2.09"
   topo_type: "SQUASHED_TAPERED"
   vs30: 500.0
   s_wave_velocity: 3500.0
+  # EMOD3D value, too small for SW4 (overridden in the 26.7 versions).
   fault_buffer: 2.0
   rrup_interpolants:
     [
@@ -502,8 +894,12 @@ velocity_model_1d:
       rho: 3.33
       Qp: 394.80
       Qs: 197.40
+empirical:
+  tect_type: "ACTIVE_SHALLOW"
+  models: ["NSHM2022"]
+
 im:
-  ims: ["PGA", "PGV", "PGD", "CAV", "AI", "Ds575", "Ds595", "pSA", "FAS"]
+  ims: ["PGA", "PGV", "PGD", "CAV", "AI", "Ds575", "Ds595", "pSA", "FAS", "MMI"]
   valid_periods:
     [
       0.01,
@@ -620,105 +1016,394 @@ im:
     ]
   fas_frequencies:
     [
-      0.1,
-      0.10722672,
-      0.1149757,
-      0.12328467,
-      0.13219411,
-      0.14174742,
-      0.15199111,
-      0.16297508,
-      0.17475284,
-      0.18738174,
-      0.2009233,
-      0.21544347,
-      0.23101297,
-      0.24770764,
-      0.26560878,
-      0.28480359,
-      0.30538555,
-      0.32745492,
-      0.35111917,
-      0.37649358,
-      0.40370173,
-      0.43287613,
-      0.46415888,
-      0.49770236,
-      0.53366992,
-      0.57223677,
-      0.61359073,
-      0.65793322,
-      0.70548023,
-      0.75646333,
-      0.81113083,
-      0.869749,
-      0.93260335,
-      1.0,
-      1.07226722,
-      1.149757,
-      1.23284674,
-      1.32194115,
-      1.41747416,
-      1.51991108,
-      1.62975083,
-      1.7475284,
-      1.87381742,
-      2.009233,
-      2.15443469,
-      2.3101297,
-      2.47707636,
-      2.65608778,
-      2.84803587,
-      3.05385551,
-      3.27454916,
-      3.51119173,
-      3.76493581,
-      4.03701726,
-      4.32876128,
-      4.64158883,
-      4.97702356,
-      5.33669923,
-      5.72236766,
-      6.13590727,
-      6.57933225,
-      7.05480231,
-      7.56463328,
-      8.11130831,
-      8.69749003,
-      9.32603347,
-      10.0,
-      10.72267222,
-      11.49756995,
-      12.32846739,
-      13.21941148,
-      14.17474163,
-      15.19911083,
-      16.29750835,
-      17.475284,
-      18.73817423,
-      20.09233003,
-      21.5443469,
-      23.101297,
-      24.77076356,
-      26.56087783,
-      28.48035868,
-      30.53855509,
-      32.74549163,
-      35.11191734,
-      37.64935807,
-      40.37017259,
-      43.28761281,
-      46.41588834,
-      49.77023564,
-      53.36699231,
-      57.22367659,
-      61.35907273,
-      65.79332247,
-      70.54802311,
-      75.64633276,
-      81.11308308,
-      86.97490026,
-      93.26033469,
+      0.01318257,
+      0.0134896314943553,
+      0.0138038453695677,
+      0.0141253782259856,
+      0.0144544005445779,
+      0.0147910867773252,
+      0.0151356154397169,
+      0.015488169205402,
+      0.0158489350030453,
+      0.0162181041154395,
+      0.016595872280926,
+      0.0169824397971775,
+      0.0173780116273988,
+      0.017782797509001,
+      0.018197012064807,
+      0.0186208749168473,
+      0.0190546108028066,
+      0.0194984496951826,
+      0.0199526269232204,
+      0.0204173832976875,
+      0.0208929652385543,
+      0.0213796249056499,
+      0.0218776203323599,
+      0.0223872155624397,
+      0.0229086807900135,
+      0.023442292502835,
+      0.0239883336288852,
+      0.0245470936863838,
+      0.0251188689372962,
+      0.0257039625444154,
+      0.0263026847321027,
+      0.026915352950773,
+      0.0275422920452109,
+      0.0281838344268082,
+      0.0288403202498123,
+      0.0295120975916806,
+      0.030199522637636,
+      0.030902959869521,
+      0.0316227822590503,
+      0.0323593714655659,
+      0.0331131180383977,
+      0.0338844216239379,
+      0.0346736911775387,
+      0.0354813451803462,
+      0.0363078118611841,
+      0.0371535294236068,
+      0.0380189462782404,
+      0.0389045212805359,
+      0.0398107239740607,
+      0.0407380348394565,
+      0.0416869455491969,
+      0.0426579592282781,
+      0.0436515907209827,
+      0.0446683668638571,
+      0.0457088267650468,
+      0.0467735220901392,
+      0.0478630173546634,
+      0.0489778902234043,
+      0.0501187318166876,
+      0.0512861470238001,
+      0.0524807548237097,
+      0.0537031886132563,
+      0.0549540965429871,
+      0.0562341418608148,
+      0.0575440032636801,
+      0.0588843752574061,
+      0.0602559685249342,
+      0.0616595103031378,
+      0.0630957447684126,
+      0.0645654334312492,
+      0.0660693555399957,
+      0.0676083084940254,
+      0.0691831082665287,
+      0.0707945898371531,
+      0.0724436076347197,
+      0.0741310359902533,
+      0.0758577696005641,
+      0.0776247240026276,
+      0.0794328360590146,
+      0.0812830644546279,
+      0.0831763902050102,
+      0.0851138171764909,
+      0.0870963726184493,
+      0.0891251077079764,
+      0.0912010981072225,
+      0.0933254445337273,
+      0.0954992733440351,
+      0.0977237371309041,
+      0.1000000153344259,
+      0.1023293148673806,
+      0.1047128707551577,
+      0.1071519467905827,
+      0.1096478362039973,
+      0.1122018623489467,
+      0.1148153794038394,
+      0.1174897730899503,
+      0.1202264614061486,
+      0.1230268953807395,
+      0.1258925598408185,
+      0.1288249741995465,
+      0.1318256932617625,
+      0.1348963080483619,
+      0.1380384466398767,
+      0.1412537750397051,
+      0.1445439980574491,
+      0.1479108602128263,
+      0.1513561466606381,
+      0.1548816841372816,
+      0.15848934192931,
+      0.1621810328645528,
+      0.1659587143263222,
+      0.1698243892912438,
+      0.1737801073912612,
+      0.1778279660003782,
+      0.1819701113467136,
+      0.1862087396504605,
+      0.1905460982883505,
+      0.1949844869852431,
+      0.1995262590334697,
+      0.2041738225405812,
+      0.2089296417061571,
+      0.213796238128358,
+      0.2187761921409092,
+      0.2238721441812285,
+      0.2290867961904205,
+      0.2344229130458821,
+      0.2398833240272759,
+      0.2454709243166531,
+      0.251188676533516,
+      0.2570396123056388,
+      0.2630268338764767,
+      0.2691535157500154,
+      0.2754229063739367,
+      0.2818383298619866,
+      0.288403187756466,
+      0.2951209608317719,
+      0.3019952109399511,
+      0.3090295828992403,
+      0.316227806426598,
+      0.3235936981152484,
+      0.3311311634582908,
+      0.3388441989194424,
+      0.3467368940520177,
+      0.354813433667262,
+      0.363078100053195,
+      0.3715352752451355,
+      0.3801894433491156,
+      0.3890451929194111,
+      0.3981072193914561,
+      0.4073803275714222,
+      0.4168694341837926,
+      0.426579570478273,
+      0.4365158848974267,
+      0.446683645806448,
+      0.457088244286517,
+      0.4677351969932248,
+      0.4786301490815743,
+      0.4897788771991185,
+      0.5011872925488132,
+      0.5128614440232171,
+      0.5248075214116922,
+      0.5370318586823141,
+      0.5495409373402237,
+      0.5623413898642087,
+      0.5754400032233293,
+      0.5888437224754617,
+      0.6025596544496561,
+      0.616595071514275,
+      0.6309574154328955,
+      0.6456543013100342,
+      0.6606935216287725,
+      0.6760830503824374,
+      0.6918310473025168,
+      0.7079458621850554,
+      0.7244360393178303,
+      0.7413103220106415,
+      0.7585776572311338,
+      0.7762472003485942,
+      0.7943283199882523,
+      0.8128306029986465,
+      0.8317638595347009,
+      0.8511381282591957,
+      0.870963681665402,
+      0.8912510315236905,
+      0.912010934455014,
+      0.9332543976342071,
+      0.9549926846261388,
+      0.9772373213577994,
+      1.0000001022295042,
+      1.0232930963684357,
+      1.0471286540278577,
+      1.07151941313538,
+      1.0964783059937588,
+      1.1220185661377686,
+      1.1481537353508022,
+      1.174897670844902,
+      1.202264552608033,
+      1.230268890922508,
+      1.258925534058521,
+      1.288249676146905,
+      1.318256865235255,
+      1.3489630115317115,
+      1.380384395840763,
+      1.4125376781955403,
+      1.4454399066911912,
+      1.4791085265239994,
+      1.5135613892410678,
+      1.548816762205434,
+      1.584893338281674,
+      1.6218102457471022,
+      1.659587058433844,
+      1.6982438061071303,
+      1.7378009850853502,
+      1.7782795691074658,
+      1.8197010204535733,
+      1.8620873013244783,
+      1.9054608854863464,
+      1.9498447701866013,
+      1.9952624883473535,
+      2.041738121042878,
+      2.089296310267711,
+      2.137962272002172,
+      2.1877618095821934,
+      2.238721327380604,
+      2.290867844807067,
+      2.34422901063414,
+      2.3988331176570035,
+      2.454709117694688,
+      2.5118866369407007,
+      2.570395991671239,
+      2.630268204319264,
+      2.6915350199230152,
+      2.754228922957642,
+      2.818383154558916,
+      2.884031730148099,
+      2.951209457467383,
+      3.0199519550354195,
+      3.090295671032712,
+      3.162277902626935,
+      3.23593681574838,
+      3.311311465326048,
+      3.3884418159950678,
+      3.467368763286489,
+      3.5481341553106267,
+      3.630780814945493,
+      3.715352562542037,
+      3.801894239158281,
+      3.890451730334641,
+      3.981071990423058,
+      4.073803067482796,
+      4.168694128756169,
+      4.265795486737657,
+      4.365158625850275,
+      4.4668362297432616,
+      4.570882209225671,
+      4.677351730850581,
+      4.78630124616515,
+      4.897788521641948,
+      5.01187266930751,
+      5.128614178084336,
+      5.248074945862881,
+      5.370318312320661,
+      5.495409092505771,
+      5.623413611202701,
+      5.754399738098588,
+      5.888436923768634,
+      6.025596236499711,
+      6.165950399971732,
+      6.309573831816665,
+      6.456542683075774,
+      6.606934878575896,
+      6.760830158246229,
+      6.918310119397473,
+      7.079458259985817,
+      7.244360022884645,
+      7.413102841187514,
+      7.585776184566283,
+      7.762471606709148,
+      7.943282793863602,
+      8.128305614510154,
+      8.31763817019301,
+      8.511380847534845,
+      8.709636371463127,
+      8.912509859676188,
+      9.120108878378051,
+      9.332543499311436,
+      9.54992635811928,
+      9.772372714065604,
+      10.000000511147514,
+      10.232930440630666,
+      10.4712860050414,
+      10.715193583649356,
+      10.964782499475469,
+      11.220185087860722,
+      11.481536766632138,
+      11.748976107903038,
+      12.022644911545848,
+      12.302688280376236,
+      12.5892546970886,
+      12.88249610298348,
+      13.182567978528876,
+      13.489629425798077,
+      13.80384325282763,
+      14.125376059940336,
+      14.454398328078936,
+      14.791084509197402,
+      15.135613118757592,
+      15.48816683038056,
+      15.848932572702491,
+      16.218101628486806,
+      16.595869736044705,
+      16.982437193018267,
+      17.378008962580896,
+      17.78279478211154,
+      18.197009274400152,
+      18.62087206144356,
+      19.054607880891943,
+      19.49844670520778,
+      19.952623863600152,
+      20.417380166799493,
+      20.892962034738577,
+      21.379621627207698,
+      21.877616977553007,
+      22.38721212948926,
+      22.90867727709935,
+      23.442288908094653,
+      23.988329950412545,
+      24.547089922228484,
+      25.118865085462488,
+      25.703958602860965,
+      26.302680698737685,
+      26.915348823458796,
+      27.542287821759256,
+      28.18383010497972,
+      28.84031582731545,
+      29.512093066170564,
+      30.19951800671337,
+      30.902955130730284,
+      31.62277740987898,
+      32.359366503442864,
+      33.11311296069198,
+      33.88441642795719,
+      34.67368586052806,
+      35.481339739486444,
+      36.30780629359048,
+      37.153523726327286,
+      38.01894044825413,
+      38.90451531475183,
+      39.81071786931568,
+      40.7380285925138,
+      41.68693915674416,
+      42.65795268692597,
+      43.651584027262935,
+      44.66836001422055,
+      45.70881975586176,
+      46.77351491768927,
+      47.8630100151457,
+      48.97788271292723,
+      50.11872413126903,
+      51.28613915936516,
+      52.48074677608855,
+      53.70318037818196,
+      54.95408811609321,
+      56.23413323763333,
+      57.54399443963897,
+      58.88436622782661,
+      60.2559592850288,
+      61.659500848007326,
+      63.09573509304391,
+      64.56542353051218,
+      66.06934540864086,
+      67.60829812668102,
+      69.18309765769797,
+      70.79457898121086,
+      72.44359652591011,
+      74.13102462268633,
+      75.85775796821247,
+      77.62471209932363,
+      79.43282387844707,
+      81.28305199033863,
+      83.17637745039035,
+      85.11380412477762,
+      87.09635926272261,
+      89.12509404115495,
+      91.20108412205988,
+      93.32543022280832,
+      95.49925869977206,
+      97.72372214553238,
       100.0,
     ]
 hf_velocity_model_1d:
@@ -935,3 +1620,83 @@ hf_velocity_model_1d:
       rho: 3.33
       Qp: 394.80
       Qs: 197.40
+
+  vs_moho: 999.9
+bb:
+  fmin: 0.2
+  fmidbot: 0.5
+  fhightop: 100.0
+  fmax: 101.0
+  site_amp_version: "ba2018"
+# Source parameters for subduction earthquakes, from the group's subduction parameters
+# summary (2026-04-09). realisation-gen gcmt writes every section a source's tectonic
+# class lists here, from the defaults above, with the source's values as its table in the
+# section's `segments` (see `realisations.source_sections`). Crustal sources take the
+# values above. A value given as `{centroid_depth_km, values}` is interpolated at the
+# centroid depth and held at the end values beyond it.
+tectonic:
+  interface:
+    rupture_velocity:
+      rvfrac: 0.75
+      rvfrac_shal: 1.0
+      rvfrac_deep: 1.0
+    rupture_generation:
+      slip:
+        coefficient_of_variation: 0.85
+        noise:
+          # Skardalatoudis et al. (2016) with the genslip log10(2*pi) offset.
+          [
+            {
+              relation:
+                {
+                  strike_exponent: 0.5,
+                  strike_offset: 2.54817986836,
+                  dip_exponent: 0.5,
+                  dip_offset: 2.38817986836,
+                },
+            },
+          ]
+      rise:
+        coefficient_of_variation: 0.85
+    hf:
+      source:
+        # 1 + 0.125 D MPa, capped at 8.5 MPa, with D each subfault's own depth:
+        # `depth_km` is kept as a profile, which generate-stoch evaluates.
+        stress_drop_bars:
+          depth_km: [0.0, 60.0]
+          values: [10.0, 85.0]
+  slab:
+    rupture_velocity:
+      rvfrac: 0.9
+      rvfrac_shal: 1.0
+      rvfrac_deep: 1.0
+    rupture_generation:
+      slip:
+        noise:
+          [
+            {
+              relation:
+                {
+                  strike_exponent: 0.5,
+                  strike_offset: 2.54817986836,
+                  dip_exponent: 0.5,
+                  dip_offset: 2.38817986836,
+                },
+            },
+          ]
+      rise:
+        # The published slab rise-time coefficient c1 falls from 1.6 (D <= 30 km)
+        # to 0.96 (D >= 150 km) in genslip's moment-based form. The generator sets
+        # the mean rise time from the mean slip instead (slip_coefficient, 1.1 s/m
+        # by default), so this applies the same relative reduction, c1(D) / 1.6.
+        slip_coefficient:
+          centroid_depth_km: [30.0, 150.0]
+          values: [1.1, 0.66]
+    hf:
+      source:
+        # 5 + 0.2 D MPa, capped at 35 MPa, at each subfault's depth as above.
+        stress_drop_bars:
+          depth_km: [0.0, 150.0]
+          values: [50.0, 350.0]
+    bb:
+      backarc_model: a16_slab

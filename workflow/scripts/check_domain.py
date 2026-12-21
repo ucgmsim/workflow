@@ -16,7 +16,7 @@ No direct outputs. Logs errors and warnings if the SRF is outside the domain bou
 
 Environment
 -----------
-Can be run in the cybershake container. Can also be run from your own computer using the `check-domain` command which is installed after running `pip install workflow@git+https://github.com/ucgmsim/workflow`.
+Can be run in the cybershake container. Can also be run from your own computer using the `check-domain` command which is installed after running `pip install ucgmsim-workflow@git+https://github.com/ucgmsim/workflow`.
 
 Usage
 -----
@@ -64,10 +64,12 @@ def check_domain(
     typer.Exit
         If any of the checks fail.
     """
-    srf_file = srf.read_srf(srf_ffp)
+    domain = DomainParameters.read_from_realisation(realisation_ffp)
+    # The SRF's geometry and the domain's polygon are both (easting, northing) in
+    # the realisation's CRS.
+    srf_file = srf.read_srf(srf_ffp, crs=domain.domain.crs)
     srf_geometry = srf_file.geometry
 
-    domain = DomainParameters.read_from_realisation(realisation_ffp)
     resolution = Resolution.read_from_realisation(realisation_ffp)
     logger = log_utils.get_logger(__name__)
 
@@ -75,11 +77,11 @@ def check_domain(
         logger.error("SRF is outside the boundary of the domain")
         raise typer.Exit(code=1)
 
-    hausdorf_distance = shapely.hausdorff_distance(srf_geometry, domain.domain.polygon)
-    if hausdorf_distance < 1000:
+    closest_distance = shapely.distance(srf_geometry, domain.domain.polygon.exterior)
+    if closest_distance < 1000:
         logger.warning(
             "SRF geometry is close the edge of the domain. This could indicate a patch outside the domain, but may not be an error in its own right.",
-            closest_distance=hausdorf_distance,
+            closest_distance=closest_distance,
         )
         raise typer.Exit(code=1)
 

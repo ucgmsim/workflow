@@ -2,62 +2,10 @@
 
 import hashlib
 import os
-import tempfile
-import urllib.request
 from collections.abc import Mapping
-from typing import Any, TypeVar, overload
+from typing import Any, overload
 
-import geopandas as gpd
-import numpy as np
 import psutil
-import shapely
-from shapely import Geometry, Polygon, geometry
-
-from qcore import coordinates
-
-NZ_COASTLINE_URL = "https://www.dropbox.com/scl/fi/zkohh794y0s2189t7b1hi/NZ.gmt?rlkey=02011f4morc4toutt9nzojrw1&st=vpz2ri8x&dl=1"
-
-
-def read_nz_coastline() -> gpd.GeoDataFrame:
-    """Read the New Zealand coastline from NZ.gmt file.
-
-    Returns
-    -------
-    gpd.GeoDataFrame
-        The geodataframe representing the NZ coastline.
-    """
-    with (
-        tempfile.NamedTemporaryFile(mode="wb", suffix=".gmt") as f,
-        urllib.request.urlopen(NZ_COASTLINE_URL) as source,
-    ):
-        f.write(source.read())
-        return gpd.read_file(f.name)
-
-
-def get_nz_outline_polygon() -> Geometry:
-    """Get the outline polygon of New Zealand.
-
-    Returns
-    -------
-    Polygon
-        The outline polygon of New Zealand.
-    """
-
-    gpd_df = read_nz_coastline()
-    island_polygons = [
-        Polygon(
-            coordinates.wgs_depth_to_nztm(
-                np.array(geometry.mapping(island)["coordinates"])[:, ::-1]
-            )
-        )
-        for island in gpd_df.geometry
-    ]
-    south_island, north_island = sorted(
-        island_polygons, key=lambda island: island.area, reverse=True
-    )[:2]
-    south_island = south_island.simplify(100)
-    north_island = north_island.simplify(100)
-    return shapely.union(south_island, north_island)
 
 
 def get_available_cores() -> int:
@@ -106,42 +54,39 @@ def get_available_cores() -> int:
         raise RuntimeError("Cannot determine CPU count.")
 
 
-K = TypeVar("K")
-V1 = TypeVar("V1")
-V2 = TypeVar("V2")
-V3 = TypeVar("V3")
-
-
 # These overloads provide better type inference in the common case
 @overload
-def dict_zip(
-    __d1: Mapping[K, V1], *, strict: bool = ...
-) -> dict[K, tuple[V1]]: ...  # numpydoc ignore=GL08
+def dict_zip[K, V1](
+    d1: Mapping[K, V1], /, *, strict: bool = ...
+) -> dict[K, tuple[V1]]: ...
 
 
 @overload
-def dict_zip(
-    __d1: Mapping[K, V1], __d2: Mapping[K, V2], *, strict: bool = ...
-) -> dict[K, tuple[V1, V2]]: ...  # numpydoc ignore=GL08
+def dict_zip[K, V1, V2](
+    d1: Mapping[K, V1], d2: Mapping[K, V2], /, *, strict: bool = ...
+) -> dict[K, tuple[V1, V2]]: ...
 
 
 @overload
-def dict_zip(
-    __d1: Mapping[K, V1],
-    __d2: Mapping[K, V2],
-    __d3: Mapping[K, V3],
+def dict_zip[K, V1, V2, V3](
+    d1: Mapping[K, V1],
+    d2: Mapping[K, V2],
+    d3: Mapping[K, V3],
+    /,
     *,
     strict: bool = ...,
-) -> dict[K, tuple[V1, V2, V3]]: ...  # numpydoc ignore=GL08
+) -> dict[K, tuple[V1, V2, V3]]: ...
 
 
 @overload
-def dict_zip(
+def dict_zip[K](
     *dicts: Mapping[K, Any], strict: bool = ...
-) -> dict[K, tuple[Any, ...]]: ...  # numpydoc ignore=GL08
+) -> dict[K, tuple[Any, ...]]: ...
 
 
-def dict_zip(*dicts: Mapping[K, Any], strict: bool = True) -> dict[K, tuple[Any, ...]]:
+def dict_zip[K](
+    *dicts: Mapping[K, Any], strict: bool = True
+) -> dict[K, tuple[Any, ...]]:
     """
     Takes the product of one or more dictionaries.
 
@@ -192,7 +137,7 @@ def merge_dictionaries(dict_a: dict[str, Any], dict_b: dict[str, Any]) -> None:
 
     for key, value in dict_b.items():
         if key in dict_a and isinstance(dict_a[key], dict) and isinstance(value, dict):
-            merge_dictionaries(dict_a[key], dict_b[key])
+            merge_dictionaries(dict_a[key], value)
         else:
             dict_a[key] = value
 

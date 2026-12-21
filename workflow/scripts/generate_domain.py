@@ -1,9 +1,10 @@
-#!/usr/bin/env python3
 """Domain Generation.
 
 Description
 -----------
 Find a suitable simulation domain, estimating a rupture radius that captures significant ground motion, and the time the simulation should run for to capture this ground motion.
+
+The domain is found in the sources' CRS (`SourceConfig.crs`), and written in it. Beyond the fault buffer it reaches over land only, and the land is that of the realisation's region (`metadata.region`, see `workflow.region.land_mask`).
 
 Inputs
 ------
@@ -15,7 +16,7 @@ A realisation file containing velocity model and domain extent parameters.
 
 Environment
 -----------
-Can be run in the cybershake container. Can also be run from your own computer using the `generate-domain` command which is installed after running `pip install workflow@git+https://github.com/ucgmsim/workflow`.
+Can be run in the cybershake container. Can also be run from your own computer using the `generate-domain` command which is installed after running `pip install ucgmsim-workflow@git+https://github.com/ucgmsim/workflow`.
 
 Usage
 -----
@@ -28,6 +29,7 @@ See the output of `generate-domain --help` or `workflow.scripts.generate_domain`
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import StrEnum, auto
 from pathlib import Path
 from typing import Annotated
 
@@ -37,21 +39,33 @@ import pandas as pd
 import shapely
 import typer
 
-from qcore import cli, geo
+import gm_models
+from gm_models.constants import TectType
+from qcore import cli
 from source_modelling import magnitude_scaling, moment, sources
-from velocity_modelling import bounding_box
-from velocity_modelling.bounding_box import BoundingBox
-from workflow import log_utils, realisations, utils
+from workflow import bounding_box, log_utils, realisations, sw4, utils
+from workflow import crs as realisation_crs
+from workflow import region as realisation_region
+from workflow.bounding_box import BoundingBox
 from workflow.realisations import (
     DomainParameters,
     Magnitudes,
     Rakes,
     RealisationMetadata,
+    Refinements,
     SourceConfig,
+    SW4Parameters,
     VelocityModelParameters,
 )
 
 app = typer.Typer()
+
+
+class Solver(StrEnum):
+    """The solver the domain is generated for."""
+
+    EMOD3D = auto()
+    SW4 = auto()
 
 
 def get_significant_duration(
@@ -77,10 +91,6 @@ def get_significant_duration(
     float
         The estimated Ds595 of the rupture (in seconds).
     """
-
-    import oq_wrapper as oqw
-
-    # Create the input context for the GMM
     ctx = pd.DataFrame(
         {
             "vs30": [vs30],
@@ -91,26 +101,39 @@ def get_significant_duration(
         }
     )
 
-    # Execute and transform from log space
-    results = oqw.run_gmm(
-        oqw.constants.GMM.AS_16,
-        oqw.constants.TectType.ACTIVE_SHALLOW,
-        ctx,
-        "Ds595",
-    )
+    results = gm_models.AS_16.run(TectType.ACTIVE_SHALLOW, ctx, "Ds595")
 
-    return np.exp(results["Ds595_mean"].iloc[0])
+    return float(np.exp(results["ln_mean"].values[0]))
+
+
+def chiou_youngs_08_z1pt0(vs30: float) -> float:
+    """Estimate Z1.0 from Vs30 using Chiou and Youngs (2008).
+
+    Parameters
+    ----------
+    vs30 : float
+        The Vs30 at the site (m/s).
+
+    Returns
+    -------
+    float
+        The estimated depth to the 1.0 km/s shear-wave velocity horizon (km).
+    """
+    return float(np.exp(28.5 - 3.82 / 8 * np.log(vs30**8 + 378.7**8)) / 1000)
 
 
 def boundary_distance(
     domain: BoundingBox, sources: Iterable[sources.IsSource]
 ) -> float:
-    r"""Compute the distance from source to boundary.
+    r"""Compute the distance from the sources to the farthest point of the domain.
 
-    The largest distance between the fault geometry and the domain
-    boundary is the Hausdorff distance, that is max_{x \in F_g}
-    (min_{y \in D} d(x, y)) where F_g is the fault geometry, and D is
-    the domain boundary.
+    This is the (symmetric) Hausdorff distance between the source
+    geometry and the domain polygon. Because the domain contains the
+    sources, it is dominated by the direction max_{y \in D} (min_{x
+    \in F_g} d(x, y)) where F_g is the source geometry and D is the
+    domain, i.e. the distance from the sources to the farthest point
+    of the domain (in practice, a domain corner). This is the distance
+    S-waves must travel to reach the whole domain.
 
     Parameters
     ----------
@@ -122,7 +145,8 @@ def boundary_distance(
     Returns
     -------
     float
-        The Hausdorff distance between the sources and the boundary (in meters).
+        The distance from the sources to the farthest point of the
+        domain (in meters).
     """
     source_geometry = shapely.union_all([source.geometry for source in sources])
     bounding_box_geometry = domain.polygon
@@ -190,14 +214,10 @@ def rupture_context_from(
         The rupture context computed from the source information and
         velocity model parameters.
     """
-    import oq_wrapper as oqw
-
     magnitude = total_magnitude(magnitudes.magnitudes.values())
     rake = average_rake(rakes, magnitudes)
 
-    z1pt0 = float(
-        oqw.estimations.chiou_young_08_calc_z1p0(velocity_model_parameters.vs30)
-    )
+    z1pt0 = chiou_youngs_08_z1pt0(velocity_model_parameters.vs30)
 
     s_wave_velocity = velocity_model_parameters.s_wave_velocity
     ds_multiplier = velocity_model_parameters.ds_multiplier
@@ -225,7 +245,7 @@ def average_rake(rakes: Rakes, magnitudes: Magnitudes) -> float:
     Returns
     -------
     float
-        The moment-weighted average rake.
+        The moment-weighted average rake, in degrees in the range (-180, 180].
     """
     moments = {
         k: moment.magnitude_to_moment(magnitude, bold_m=True)
@@ -233,11 +253,18 @@ def average_rake(rakes: Rakes, magnitudes: Magnitudes) -> float:
     }
     max_moment = max(moments.values())
     # re-normalise for debugging purposes and to maybe improve
-    # floating-point accuracy in the avg wbearing function.
+    # floating-point accuracy in the weighted circular mean.
     moments = {k: moment / max_moment for k, moment in moments.items()}
 
-    weighted_rakes = list(utils.dict_zip(rakes.rakes, moments).values())
-    return geo.avg_wbearing(weighted_rakes)  # type: ignore[invalid-argument-type]
+    rake_values, weights = np.array(
+        list(utils.dict_zip(rakes.rakes, moments).values())
+    ).T
+    return float(
+        np.angle(
+            np.average(np.exp(1j * np.radians(rake_values)), weights=weights),
+            deg=True,
+        )
+    )
 
 
 def estimate_simulation_duration(
@@ -347,12 +374,24 @@ def estimate_r_surface(
     -------
     float
         The estimated horizontal surface distance (in metres).
+
+    Raises
+    ------
+    ValueError
+        If the top of the rupture is deeper than the rrup interpolated for the
+        magnitude, so that no point on the surface lies within rrup.
     """
     rrup = float(np.interp(magnitude, rrup_interpolants[0], rrup_interpolants[1]))
 
     if rrup < ztor:
         raise ValueError(
-            f"Top-of-rupture depth {ztor=} is greater than estimated rrup {rrup=}."
+            f"The top of the rupture is {float(ztor):.1f} km deep, deeper than the "
+            f"{rrup:.1f} km rupture distance (rrup) that rrup_interpolants give for "
+            f"magnitude {float(magnitude):.2f}, so no point on the surface is within "
+            "rrup and the domain's surface extent sqrt(rrup^2 - ztor^2) is undefined. "
+            "The event is too deep for its magnitude to simulate with these defaults: "
+            "filter such events out upstream (e.g. by depth) or use different "
+            "rrup_interpolants."
         )
 
     r_surface = np.sqrt(rrup**2 - ztor**2)
@@ -442,7 +481,7 @@ def source_max_depth(faults: Iterable[sources.IsSource]) -> float:
 def estimate_domain(
     source_config: SourceConfig,
     rrups: dict[str, float],
-    nz_outline: shapely.Geometry,
+    land: shapely.Geometry,
     fault_buffer: float,
 ) -> BoundingBox:
     """Estimate a domain for a rupture.
@@ -453,8 +492,9 @@ def estimate_domain(
         The sources in the rupture.
     rrups : dict[str, float]
         The rrups for each source.
-    nz_outline : Geometry
-        The NZ outline polygon.
+    land : Geometry
+        The land mask, (easting, northing) in the sources' CRS. The domain
+        reaches past the fault buffer only over land.
     fault_buffer : float
         Buffer width (km) around sources in rupture. Domain edge is
         guaranteed not be within this distance from any source.
@@ -463,8 +503,11 @@ def estimate_domain(
     -------
     BoundingBox
         The smallest domain containing the sources and areas within
-        the estimated surface distance for the given magnitudes.
+        the estimated surface distance for the given magnitudes, in the
+        sources' CRS.
     """
+    # The domain is in the sources' CRS.
+    crs = source_config.crs
     # This polygon includes all the faults corners + a variable
     # (default 2km) fault buffer. This polygon must be included in the
     # domain.
@@ -486,7 +529,8 @@ def estimate_domain(
     model_domain = bounding_box.minimum_area_bounding_box_for_polygons_masked(
         must_include=fault_buffer_polygons,
         may_include=rrup_bounding_polygons,
-        mask=nz_outline,  # type: ignore[invalid-argument-type]
+        mask=land,  # ty: ignore[invalid-argument-type]
+        crs=crs,
     )
     return model_domain
 
@@ -520,6 +564,7 @@ def generate_domain(
     magnitudes: Magnitudes,
     rakes: Rakes,
     velocity_model_parameters: VelocityModelParameters,
+    region: str,
 ) -> DomainParameters:
     """
     Computes simulation domain spatial extent and temporal duration.
@@ -536,27 +581,47 @@ def generate_domain(
     velocity_model_parameters : VelocityModelParameters
         Parameters defining the velocity model, including Vs30, S-wave
         velocity, and the duration scaling multiplier.
+    region : str
+        The realisation's region (`metadata.region`), whose land the domain
+        reaches over.
 
     Returns
     -------
     DomainParameters
         An object containing the computed model domain (bounding box),
         the maximum simulation depth, and the estimated simulation duration.
-    """
 
+    Raises
+    ------
+    ValueError
+        If the domain reaches where the sources' CRS distorts lengths (see
+        `workflow.crs.check_coverage`).
+    KeyError
+        If `region_geo` does not know the region.
+    """
+    crs = source_config.crs
     rupture_context = rupture_context_from(magnitudes, rakes, velocity_model_parameters)
 
     rrups = find_r_surfaces(
         source_config, magnitudes, velocity_model_parameters.rrup_interpolants
     )
-    nz_outline = utils.get_nz_outline_polygon()
+    # The domain reaches no further than rrup from a source.
+    reach = shapely.buffer(
+        shapely.union_all(
+            [source.geometry for source in source_config.source_geometries.values()]
+        ),
+        max(rrups.values()),
+    )
+    land = realisation_region.land_mask(region, crs, near=reach)
     model_domain = estimate_domain(
-        source_config, rrups, nz_outline, velocity_model_parameters.fault_buffer
+        source_config, rrups, land, velocity_model_parameters.fault_buffer
     )
     sim_duration = estimate_simulation_duration(
         rupture_context, model_domain, source_config.source_geometries.values()
     )
     depth = domain_max_depth(source_config, magnitudes)
+    # The simulations grid the whole domain in the CRS, not only the sources.
+    realisation_crs.check_coverage(crs, model_domain.corners, "the domain's corners")
 
     domain_parameters = DomainParameters(
         domain=model_domain,
@@ -570,6 +635,7 @@ def generate_domain(
 @log_utils.log_call()
 def generate_domain_from_realisation(
     realisation_ffp: Annotated[Path, typer.Argument()],
+    solver: Solver = Solver.EMOD3D,
 ) -> None:
     """Generate domain parameters for a given realisation file.
 
@@ -580,12 +646,16 @@ def generate_domain_from_realisation(
     2. The simulation duration.
 
     Both of these values are written to the realisation using `DomainParameters`.
+    For SW4, a domain whose fault buffer would put sources inside the
+    supergrid sponge is refused rather than written.
 
     Parameters
     ----------
     realisation_ffp : Path
         The path to the realisation file from which to read configurations and to which
         the generated domain parameters will be written.
+    solver : Solver, optional
+        The solver the domain is generated for. Defaults to EMOD3D.
 
     Returns
     -------
@@ -604,7 +674,21 @@ def generate_domain_from_realisation(
     magnitudes = Magnitudes.read_from_realisation(realisation_ffp)
     rakes = Rakes.read_from_realisation(realisation_ffp)
     domain_parameters = generate_domain(
-        source_config, magnitudes, rakes, velocity_model_parameters
+        source_config, magnitudes, rakes, velocity_model_parameters, metadata.region
     )
+
+    if solver == Solver.SW4:
+        sw4_params = SW4Parameters.read_from_realisation_or_defaults(
+            realisation_ffp, metadata.defaults_version
+        )
+        refinements = Refinements.read_from_realisation_or_defaults(
+            realisation_ffp, metadata.defaults_version
+        )
+        sw4.check_fault_buffer(
+            velocity_model_parameters.fault_buffer,
+            sw4_params,
+            sw4.coarsest_resolution(refinements, domain_parameters.depth),
+        )
+
     domain_parameters.write_to_realisation(realisation_ffp)
     realisations.append_log_entry(realisation_ffp)
