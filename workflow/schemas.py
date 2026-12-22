@@ -1523,7 +1523,8 @@ EMPIRICAL_PARAMETERS = Schema(
             "models",
             description=(
                 "Ground motion models or ground motion model logic trees to "
-                f"evaluate (any of {', '.join(GROUND_MOTION_MODELS)})"
+                f"evaluate (any of {', '.join(GROUND_MOTION_MODELS)}). "
+                "BA_18 predicts only FAS (0.1-100 Hz, active shallow), and NSHM2022 only pSA"
             ),
         ): [Or(*GROUND_MOTION_MODELS)],
     }

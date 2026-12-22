@@ -78,6 +78,24 @@ def write_im_file(
                     "component": "rotd50",
                 },
             ),
+            "FAS/empirical/BA_18": xr.Dataset(
+                {
+                    "mean": (
+                        ("station", "frequency"),
+                        np.log(np.tile(frequencies, (n_stations, 1))),
+                    ),
+                    "std_Total": (
+                        ("station", "frequency"),
+                        np.full((n_stations, len(frequencies)), 0.7),
+                    ),
+                },
+                coords=station_coords | {"frequency": list(frequencies)},
+                attrs={
+                    "intensity_measure": "FAS",
+                    "model": "BA_18",
+                    "component": "eas",
+                },
+            ),
             "CAV/empirical/BCH_16": xr.Dataset(
                 {
                     "mean": ("station", np.full(n_stations, np.log(2.0))),
@@ -172,7 +190,24 @@ def test_stores_empirical_medians_on_their_components(imdb_ffp: Path) -> None:
     assert np.allclose(psa[["0.1_sigma", "1.0_sigma"]], 0.6)
     assert np.allclose(cav["CAV"], 2.0)
     assert np.allclose(cav["CAV_sigma"], 0.4)
-    assert components.unique().to_dict() == {"BCH_16": ["geom"], "NSHM2022": ["rotd50"]}
+    assert components.unique().to_dict() == {
+        "BA_18": ["eas"],
+        "BCH_16": ["geom"],
+        "NSHM2022": ["rotd50"],
+    }
+
+
+def test_places_empirical_fas_on_the_shared_grid(imdb_ffp: Path) -> None:
+    with IMDB(imdb_ffp) as db:
+        full = db.get_fas(sigma=True, rel_ids=["Beta"], gmm_key="BA_18")
+        partial = db.get_fas(sigma=True, rel_ids=["Alpha_R2"], gmm_key="BA_18")
+    assert len(full) == len(partial) == len(STATIONS)
+    assert np.allclose(full[["0.5", "1.0"]], [0.5, 1.0])
+    assert np.allclose(full[["0.5_sigma", "1.0_sigma"]], 0.7)
+    # Alpha_R2 stops at 0.5 Hz.
+    assert np.allclose(partial["0.5"], 0.5)
+    assert np.allclose(partial["0.5_sigma"], 0.7)
+    assert partial[["1.0", "1.0_sigma"]].isna().all(axis=None)
 
 
 def test_records_hold_only_the_ims_of_their_component(imdb_ffp: Path) -> None:
