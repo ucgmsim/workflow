@@ -10,10 +10,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pyproj import Geod
+from scipy.cluster.hierarchy import DisjointSet
 from typer.testing import CliRunner, Result
 
 from nshmdb import constants as nshmdb_constants
 from nshmdb.read import NSHMDB, FaultSection
+from source_modelling import magnitude_scaling, moment
 from source_modelling.sources import Fault, Plane
 from workflow import crs as realisation_crs
 from workflow import defaults
@@ -370,3 +372,81 @@ def test_command_lone_latitude_exits_with_code_1(nshm_db: Path, tmp_path: Path) 
     result = _invoke(nshm_db, _CRUSTAL + 7, tmp_path, "--lat-hypo", "-43.5")
     assert result.exit_code == 1
     assert "Both latitude and longitude must be supplied." in result.output
+
+
+def _vertical_fault_of_length(length: float) -> Fault:
+    """A vertical 15 km deep fault with a grid-north trace ``length`` metres long."""
+    trace = np.array([[_X0, _Y0], [_X0, _Y0 + length]])
+    return Fault([Plane.from_projected_trace(trace, 0, 15_000, 90, dip_dir_grid=0)])
+
+
+def _magnitude_estimation_faults() -> dict[str, Fault]:
+    """Two faults of 300 km² and 600 km²."""
+    return {
+        "a": _vertical_fault_of_length(20_000),
+        "b": _vertical_fault_of_length(40_000),
+    }
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_default_magnitude_estimation_conserves_moment(merged: bool) -> None:
+    """The per-fault moments sum to the Leonard (2014) moment of the total area."""
+    faults = _magnitude_estimation_faults()
+    components = DisjointSet(list(faults))
+    if merged:
+        components.merge("a", "b")
+    rake = 0.0
+
+    magnitudes = nshm.default_magnitude_estimation(
+        faults, components, rake, nshm.SamplingStrategy.maximising
+    )
+
+    total_area = sum(fault.area() for fault in faults.values())
+    expected_magnitude = magnitude_scaling.area_to_magnitude(
+        magnitude_scaling.ScalingRelation.LEONARD2014,
+        total_area,
+        rake,
+        random=False,
+    )
+    total_moment = sum(
+        moment.magnitude_to_moment(magnitude, bold_m=True)
+        for magnitude in magnitudes.values()
+    )
+    assert total_moment == pytest.approx(
+        moment.magnitude_to_moment(expected_magnitude, bold_m=True)
+    )
+
+
+def test_default_magnitude_estimation_splits_components_by_area_to_three_halves() -> (
+    None
+):
+    """Separate components share the moment in proportion to ``area ** 1.5``."""
+    faults = _magnitude_estimation_faults()
+    components = DisjointSet(list(faults))
+
+    magnitudes = nshm.default_magnitude_estimation(
+        faults, components, 0.0, nshm.SamplingStrategy.maximising
+    )
+
+    moment_ratio = moment.magnitude_to_moment(
+        magnitudes["a"], bold_m=True
+    ) / moment.magnitude_to_moment(magnitudes["b"], bold_m=True)
+    assert moment_ratio == pytest.approx(
+        (faults["a"].area() / faults["b"].area()) ** 1.5
+    )
+
+
+def test_default_magnitude_estimation_splits_component_by_fault_area() -> None:
+    """Faults in one component share its moment in proportion to their area."""
+    faults = _magnitude_estimation_faults()
+    components = DisjointSet(list(faults))
+    components.merge("a", "b")
+
+    magnitudes = nshm.default_magnitude_estimation(
+        faults, components, 0.0, nshm.SamplingStrategy.maximising
+    )
+
+    moment_ratio = moment.magnitude_to_moment(
+        magnitudes["a"], bold_m=True
+    ) / moment.magnitude_to_moment(magnitudes["b"], bold_m=True)
+    assert moment_ratio == pytest.approx(faults["a"].area() / faults["b"].area())
