@@ -34,8 +34,6 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Annotated
 
-import dask
-import dask.system
 import numpy as np
 import numpy.typing as npt
 import pyproj
@@ -68,8 +66,6 @@ from workflow.waveforms import Component
 
 app = typer.Typer()
 
-OPENBLAS_BUFFER_SLOTS = 128
-"""Buffer slots in numpy's bundled OpenBLAS: two for each of the 64 threads it is built for."""
 
 COORDINATE_METADATA = {
     "station": {"description": "Station identifiers"},
@@ -748,32 +744,6 @@ def _calculate_simulated_ims(
     return results
 
 
-def _write_intensity_measures(dtree: xr.DataTree, output_path: Path) -> None:
-    """Compute the lazy intensity measures and write them to `output_path`.
-
-    The FAS kernel calls BLAS from every dask worker. Each calling thread takes
-    an OpenBLAS buffer slot, and so does each of OpenBLAS's own threads, which
-    keep theirs when BLAS is limited to one thread. Running out of slots can
-    corrupt memory, so limit BLAS and cap the workers at the slots left.
-    """
-    blas_threads = max(
-        (
-            pool["num_threads"]
-            for pool in threadpoolctl.threadpool_info()
-            if pool["user_api"] == "blas"
-        ),
-        default=1,
-    )
-    # An OpenBLAS built for more threads has at least two slots for each.
-    free_slots = max(OPENBLAS_BUFFER_SLOTS - blas_threads, blas_threads)
-    num_workers = min(dask.config.get("num_workers", dask.system.CPU_COUNT), free_slots)
-    with (
-        threadpoolctl.threadpool_limits(limits=1, user_api="blas"),
-        dask.config.set(num_workers=num_workers),
-    ):
-        dtree.to_netcdf(output_path)
-
-
 @cli.from_docstring(app)
 def calculate_intensity_measures(
     realisation_ffp: Annotated[
@@ -907,5 +877,8 @@ def calculate_intensity_measures(
     )
     dtree = add_units(dtree)
 
-    _write_intensity_measures(dtree, output_path)
+    # The lazy IMs are computed here, in one thread per CPU. Without the limit,
+    # each BLAS call in the FAS kernel would also use a thread per CPU.
+    with threadpoolctl.threadpool_limits(limits=1, user_api="blas"):
+        dtree.to_netcdf(output_path)
     realisations.append_log_entry(realisation_ffp)

@@ -1,13 +1,9 @@
 """Tests for workflow.scripts.im_calc."""
 
 import functools
-from pathlib import Path
 
-import dask
-import dask.system
 import numpy as np
 import pytest
-import threadpoolctl
 import xarray as xr
 
 from gm_models.constants import TectType
@@ -178,41 +174,3 @@ def test_mmi_reuses_a_single_pgv_calculation(requested: list[IM]) -> None:
     assert all(variable.chunks is not None for variable in mmi.data_vars.values())
     expected = ims.worden_mmi_from_pgv(pgv_function(waveform))
     xr.testing.assert_identical(mmi.compute(), expected.compute())
-
-
-def _blas_threads() -> int:
-    return max(
-        pool["num_threads"]
-        for pool in threadpoolctl.threadpool_info()
-        if pool["user_api"] == "blas"
-    )
-
-
-def test_write_limits_blas_and_dask_threads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Dask workers and BLAS threads together fit OpenBLAS's buffer slots."""
-    monkeypatch.setattr(dask.system, "CPU_COUNT", 1000)
-    seen = []
-
-    def kernel(block: np.ndarray) -> np.ndarray:
-        seen.append((_blas_threads(), dask.config.get("num_workers", None)))
-        return block
-
-    lazy = xr.apply_ufunc(
-        kernel,
-        xr.DataArray(np.arange(4.0), dims="station").chunk({"station": 1}),
-        dask="parallelized",
-        output_dtypes=[np.float64],
-    )
-    dtree = xr.DataTree.from_dict({"FAS": lazy.to_dataset(name="000")})
-    seen.clear()
-
-    with threadpoolctl.threadpool_limits(limits=4, user_api="blas"):
-        im_calc._write_intensity_measures(dtree, tmp_path / "ims.h5")
-        assert _blas_threads() == 4
-
-    # The 4 BLAS threads keep their slots while BLAS is limited to one thread.
-    assert seen == [(1, im_calc.OPENBLAS_BUFFER_SLOTS - 4)] * 4
-    with xr.open_dataset(tmp_path / "ims.h5", group="FAS") as written:
-        np.testing.assert_array_equal(written["000"], np.arange(4.0))
