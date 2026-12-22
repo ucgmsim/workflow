@@ -160,6 +160,7 @@ EMPIRICAL_IM_NAMES = {
     IM.Ds575: "Ds575",
     IM.Ds595: "Ds595",
     IM.pSA: "pSA",
+    IM.FAS: "EAS",
 }
 
 
@@ -171,10 +172,11 @@ EMPIRICAL_COMPONENTS = {
     IM.AI: "geom",
     IM.Ds575: "geom",
     IM.Ds595: "geom",
+    IM.FAS: "eas",
 }
 """The component each ground motion model's estimate of an IM describes.
 Amplitude models predict RotD50; duration and energy models predict the
-geometric mean."""
+geometric mean; Fourier models predict the effective amplitude spectrum."""
 
 
 EMPIRICAL_STATISTIC_METADATA = {
@@ -597,12 +599,15 @@ def calculate_empirical(
     distances: Distances,
     intensity_measures: list[IM],
     periods: npt.NDArray[np.float64],
+    frequencies: npt.NDArray[np.float64],
 ) -> dict[str, xr.Dataset]:
     """Calculate empirical intensity measures from ground motion models.
 
     Each model in the empirical configuration is evaluated for each
     intensity measure a ground motion model can predict. Combinations that
-    a model does not support are skipped with a warning.
+    a model does not support are skipped with a warning, except FAS from the
+    NSHM 2022 logic tree, which is skipped silently: the logic tree has no
+    FAS model, and the defaults request both.
 
     Parameters
     ----------
@@ -618,6 +623,8 @@ def calculate_empirical(
         The intensity measures to calculate.
     periods : np.ndarray
         The periods to calculate pSA at.
+    frequencies : np.ndarray
+        The frequencies (Hz) to calculate FAS at.
 
     Returns
     -------
@@ -633,15 +640,25 @@ def calculate_empirical(
 
     empirical_results: dict[str, xr.Dataset] = {}
     model_ims = [im for im in intensity_measures if im in EMPIRICAL_IM_NAMES]
-    # HACK: gm_models rejects a whole pSA call if any period is outside the
-    # model's range, and does not yet expose that range from Python. Clip to
-    # the NSHM 2022 logic tree's [0.01, 10] s until it does, and pad the rest
-    # with NaN so the empirical node shares its parent's period axis.
+    # HACK: gm_models rejects a whole pSA or FAS call if any period or
+    # frequency is outside the model's range, and does not yet expose that range
+    # from Python. Clip to the NSHM 2022 logic tree's [0.01, 10] s and BA_18's
+    # [0.1, 100] Hz until it does, and pad the rest with NaN so the empirical
+    # node shares its parent's period or frequency axis.
     all_periods = periods
     periods = periods[(periods >= 0.01) & (periods <= 10.0)]
+    all_frequencies = frequencies
+    frequencies = frequencies[(frequencies >= 0.1) & (frequencies <= 100.0)]
 
     for model_name in empirical_config.models:
         for im_name in model_ims:
+            if model_name == "NSHM2022" and im_name == IM.FAS:
+                continue
+            spectral_values = (
+                {"frequencies": frequencies}
+                if im_name == IM.FAS
+                else {"periods": periods}
+            )
             try:
                 run = (
                     gm_models.run_nshm2022
@@ -652,7 +669,7 @@ def calculate_empirical(
                     empirical_config.tect_type,
                     inputs,
                     EMPIRICAL_IM_NAMES[im_name],
-                    periods,
+                    **spectral_values,
                 )
             except ValueError as e:
                 warnings.warn(
@@ -670,6 +687,8 @@ def calculate_empirical(
             dataset.attrs = {}
             if "period" in dataset.dims:
                 dataset = dataset.reindex(period=all_periods)
+            if "frequency" in dataset.dims:
+                dataset = dataset.reindex(frequency=all_frequencies)
             empirical_results[f"{im_name}/empirical/{model_name}"] = annotate_empirical(
                 dataset, im_name, model_name
             )
@@ -861,6 +880,7 @@ def calculate_intensity_measures(
             distances,
             intensity_measures,
             psa_periods,
+            fas_frequencies,
         )
         attributes["tect_type"] = str(empirical_parameters.tect_type)
 

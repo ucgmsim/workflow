@@ -1,11 +1,13 @@
 """Tests for workflow.scripts.im_calc."""
 
 import functools
+import warnings
 
 import numpy as np
 import pytest
 import xarray as xr
 
+import gm_models
 from gm_models.constants import TectType
 from IM import ims
 from IM.ims import IM
@@ -51,11 +53,10 @@ def _station_values(values: list[float]) -> xr.DataArray:
     )
 
 
-@pytest.mark.parametrize("tect_type", list(TectType))
-def test_calculate_empirical_names_statistics_for_create_imdb(
-    tect_type: TectType,
-) -> None:
-    """The NSHM 2022 logic tree runs for every tectonic type, with the statistic names create-imdb reads."""
+def _empirical_context() -> tuple[
+    im_calc.SourceParameters, im_calc.SiteParameters, Distances
+]:
+    """A magnitude 6.5 reverse rupture recorded at three stations."""
     source_parameters = im_calc.SourceParameters(
         mag=6.5,
         avg_rake=90.0,
@@ -80,16 +81,23 @@ def test_calculate_empirical_names_statistics_for_create_imdb(
         ry=_station_values([1.0, 5.0, 50.0]),
         ry0=_station_values([0.0, 0.0, 30.0]),
     )
+    return source_parameters, site_parameters, distances
+
+
+@pytest.mark.parametrize("tect_type", list(TectType))
+def test_calculate_empirical_names_statistics_for_create_imdb(
+    tect_type: TectType,
+) -> None:
+    """The NSHM 2022 logic tree runs for every tectonic type, with the statistic names create-imdb reads."""
     periods = np.array([0.1, 1.0])
 
     with pytest.warns(UserWarning, match="Skipping empirical PGA for NSHM2022"):
         results = im_calc.calculate_empirical(
             realisations.EmpiricalParameters(tect_type=tect_type, models=["NSHM2022"]),
-            source_parameters,
-            site_parameters,
-            distances,
+            *_empirical_context(),
             [IM.PGA, IM.pSA],
             periods,
+            np.array([1.0]),
         )
 
     assert list(results) == ["pSA/empirical/NSHM2022"]
@@ -101,6 +109,93 @@ def test_calculate_empirical_names_statistics_for_create_imdb(
     assert np.isfinite(psa.to_array()).all()
     # Ground motion decays with distance.
     assert (psa["mean"].diff("station") < 0).all()
+
+
+def test_ba_18_predicts_fas_on_the_simulated_frequencies() -> None:
+    """BA_18 matches gm_models within 0.1-100 Hz and is NaN outside it."""
+    context = _empirical_context()
+    frequencies = np.array([0.05, 0.1, 1.0, 100.0, 125.0])
+
+    results = im_calc.calculate_empirical(
+        realisations.EmpiricalParameters(
+            tect_type=TectType.ACTIVE_SHALLOW, models=["BA_18"]
+        ),
+        *context,
+        [IM.FAS],
+        np.array([1.0]),
+        frequencies,
+    )
+
+    assert list(results) == ["FAS/empirical/BA_18"]
+    fas = results["FAS/empirical/BA_18"]
+    assert fas["mean"].dims == ("station", "frequency")
+    np.testing.assert_array_equal(fas.frequency.values, frequencies)
+    assert fas.attrs["intensity_measure"] == "FAS"
+    assert fas.attrs["model"] == "BA_18"
+    assert fas.attrs["component"] == "eas"
+    assert fas["mean"].attrs["log_units"] == "g * s"
+
+    expected = gm_models.BA_18.run(
+        TectType.ACTIVE_SHALLOW,
+        im_calc.empirical_inputs(*context).to_dataframe(),
+        "EAS",
+        frequencies=frequencies[1:4],
+    )
+    assert set(fas.data_vars) == {"mean", "std_Total", "std_Inter", "std_Intra"}
+    for name, output_name in im_calc.EMPIRICAL_STATISTIC_NAMES.items():
+        np.testing.assert_array_equal(
+            fas[output_name].isel(frequency=slice(1, 4)), expected[name]
+        )
+        assert fas[output_name].isel(frequency=[0, 4]).isnull().all()
+
+
+@pytest.mark.parametrize(
+    ("tect_type", "model", "im"),
+    [
+        (TectType.ACTIVE_SHALLOW, "BA_18", IM.PGA),
+        (TectType.ACTIVE_SHALLOW, "BA_18", IM.pSA),
+        (TectType.SUBDUCTION_SLAB, "BA_18", IM.FAS),
+        (TectType.ACTIVE_SHALLOW, "ASK_14", IM.FAS),
+    ],
+)
+def test_unsupported_empirical_combinations_are_skipped(
+    tect_type: TectType, model: str, im: IM
+) -> None:
+    with pytest.warns(UserWarning, match=f"Skipping empirical {im} for {model}"):
+        results = im_calc.calculate_empirical(
+            realisations.EmpiricalParameters(tect_type=tect_type, models=[model]),
+            *_empirical_context(),
+            [im],
+            np.array([1.0]),
+            np.array([1.0]),
+        )
+
+    assert results == {}
+
+
+def test_nshm2022_leaves_out_fas_without_a_warning() -> None:
+    """Requesting FAS, as the defaults do, changes nothing for the logic tree."""
+
+    def calculate(intensity_measures: list[IM]) -> dict[str, xr.Dataset]:
+        return im_calc.calculate_empirical(
+            realisations.EmpiricalParameters(
+                tect_type=TectType.ACTIVE_SHALLOW, models=["NSHM2022"]
+            ),
+            *_empirical_context(),
+            intensity_measures,
+            np.array([0.1, 1.0]),
+            np.array([1.0]),
+        )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        results = calculate([IM.pSA, IM.FAS])
+
+    assert list(results) == ["pSA/empirical/NSHM2022"]
+    xr.testing.assert_identical(
+        results["pSA/empirical/NSHM2022"],
+        calculate([IM.pSA])["pSA/empirical/NSHM2022"],
+    )
 
 
 def test_empirical_models_see_stations_in_the_backarc() -> None:
