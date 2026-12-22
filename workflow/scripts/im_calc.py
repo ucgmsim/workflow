@@ -38,6 +38,7 @@ import numpy as np
 import numpy.typing as npt
 import pyproj
 import shapely
+import threadpoolctl
 import typer
 import xarray as xr
 
@@ -876,5 +877,8 @@ def calculate_intensity_measures(
     )
     dtree = add_units(dtree)
 
-    dtree.to_netcdf(output_path)
+    # The lazy IMs are computed here, in one thread per CPU. Without the limit,
+    # each BLAS call in the FAS kernel would also use a thread per CPU.
+    with threadpoolctl.threadpool_limits(limits=1, user_api="blas"):
+        dtree.to_netcdf(output_path)
     realisations.append_log_entry(realisation_ffp)
