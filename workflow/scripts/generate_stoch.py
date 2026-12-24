@@ -3,7 +3,8 @@
 Description
 -----------
 Generate the stoch slip model for HF simulation. This is a down-sampled version of the rupture
-on the uniform subfault grid the HF code simulates, with a stress parameter for every subfault.
+on the uniform subfault grid the HF code simulates, with a moment and a stress parameter for
+every subfault.
 
 Inputs
 ------
@@ -13,14 +14,18 @@ fields file names each plane's source, its segment, so each plane takes its sour
 stress parameter (`hf.segments`). An SRF does not, so its sources must resolve to the same
 `hf` section, and every plane takes its stress parameter.
 
+The moment comes from the rupture's own shear speed and density. Only a version 1.0 SRF has
+none, and takes them from the realisation's `hf_velocity_model_1d`.
+
 Outputs
 -------
 An HDF5 file, written by xarray as a `DataTree`, holding the down-sampled rupture. The root
 group carries the subfault size shared by every plane (`dx` and `dy`, km) and has one child
 group per plane, `plane_0`, `plane_1`, ..., in SRF order. Each plane group has the plane
 geometry as attributes (`longitude`, `latitude`, `strike`, `dip`, `rake`, `dtop`, `shypo`,
-`dhypo`), from a fields file the `source` it belongs to, and four `(dip, strike)` grids:
-`slip` (cm), `rise_time` (s), `rupture_time` (s) and `stress_drop` (bars). The `strike`
+`dhypo`), from a fields file the `source` it belongs to, and five `(dip, strike)` grids:
+`moment` (N m), `slip` (cm), `rise_time` (s), `rupture_time` (s) and `stress_drop` (bars).
+The HF code reads `moment`; `slip` is the cell's average, for plotting. The `strike`
 coordinate is the centre of each subfault along strike from the top-centre of the plane,
 and `dip` the centre down dip from its top edge (km). Read it with `xarray.open_datatree`.
 
@@ -55,6 +60,7 @@ from source_modelling import srf
 from workflow import log_utils, realisations
 from workflow.realisations import (
     HFConfig,
+    HFVelocityModel1D,
     RealisationMetadata,
     SourceConfig,
     StochConfig,
@@ -194,6 +200,42 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> float:
     return float(np.angle(mean, deg=True) % 360.0)
 
 
+def point_moments(
+    points: pd.DataFrame, velocity_model: HFVelocityModel1D
+) -> np.ndarray:
+    """Calculate the seismic moment of every point of a rupture.
+
+    Parameters
+    ----------
+    points : pd.DataFrame
+        The points, in the units of `SrfFile.points`: `slip` (cm), `area` (cm^2) and
+        either `vs` (cm/s) and `den` (g/cm^3), or `dep` (km).
+    velocity_model : HFVelocityModel1D
+        Gives the shear speed and density of points without their own, those of a version
+        1.0 SRF. A point takes the layer the HF code would put it in.
+
+    Returns
+    -------
+    np.ndarray
+        The moment of each point (N m).
+    """
+    if "vs" in points:
+        shear_speed = points["vs"].to_numpy(np.float64) / 100.0  # m/s
+        density = points["den"].to_numpy(np.float64) * 1000.0  # kg/m^3
+    else:
+        model = velocity_model.model
+        # The HF code's half-space is the first layer at the Moho speed, or the last.
+        moho = np.flatnonzero(model["Vs"] >= velocity_model.vs_moho)
+        half_space = moho[0] if len(moho) else len(model) - 1
+        layer = np.searchsorted(model["thickness"].cumsum(), points["dep"])
+        layer = np.minimum(layer, half_space)
+        shear_speed = model["Vs"].to_numpy(np.float64)[layer] * 1000.0
+        density = model["rho"].to_numpy(np.float64)[layer] * 1000.0
+    slip = points["slip"].to_numpy(np.float64) / 100.0  # m
+    area = points["area"].to_numpy(np.float64) / 1e4  # m^2
+    return density * shear_speed**2 * slip * area
+
+
 def convert_srf_to_stoch(
     header: pd.DataFrame,
     points: pd.DataFrame,
@@ -202,7 +244,9 @@ def convert_srf_to_stoch(
     stress_drop_bars: Sequence[float | Mapping[str, Any]],
     sources: Sequence[str] | None,
 ) -> xr.DataTree:
-    """Down-sample an SRF's planes into a stoch slip model by box-averaging slip, tinit and rise.
+    """Down-sample an SRF's planes into a stoch slip model.
+
+    Slip, tinit and rise are box-averaged, and moment is summed.
 
     Parameters
     ----------
@@ -210,7 +254,7 @@ def convert_srf_to_stoch(
         The plane headers, as `source_modelling.srf.SrfFile.header` holds them.
     points : pd.DataFrame
         The points in SRF order, with at least `SrfFile.points`' `slip`, `rake`,
-        `rise` and `tinit`.
+        `rise` and `tinit`, and each point's `moment` (N m).
     dx : float
         The desired strike-resolution for the output slip model.
     dy : float
@@ -227,6 +271,11 @@ def convert_srf_to_stoch(
     xr.DataTree
         The slip model downsampled from the planes, laid out as the module docstring
         describes.
+
+    Raises
+    ------
+    ValueError
+        If the slip model's total moment is not the points'.
     """
     planes = {}
     for i, (segment, stress_drop_profile) in enumerate(
@@ -254,12 +303,15 @@ def convert_srf_to_stoch(
         wy = _box_average_matrix(ndip, ny, width / ndip, dy, centred=False)
 
         # Slip is spread over the cell, so partially covered edge cells keep
-        # their lower area average to conserve moment. Rupture time and rise
+        # their lower area average to conserve slip x area. Rupture time and rise
         # time are not, so they are averaged over the covered part only: by
         # area for rupture time, by slip for rise time. Every cell is at least
         # partially covered (nx and ny round up), so only cells without slip
         # fall back to srf2stoch's nominal rise time.
         slip_grid = wy @ slip @ wx.T
+        # The kernels average, so scale by the points per cell to sum.
+        moment = segment["moment"].to_numpy(dtype=np.float64).reshape(ndip, nstk)
+        moment_grid = (wy @ moment @ wx.T) * (dx * nstk / length) * (dy * ndip / width)
         trup_grid = _weighted_box_mean(tinit, np.ones_like(tinit), wy, wx)
         rise_grid = _weighted_box_mean(rise, slip, wy, wx, empty=1e-5)
 
@@ -280,6 +332,7 @@ def convert_srf_to_stoch(
             stress_drop = np.full(ny, stress_drop_profile)
         planes[f"plane_{i}"] = xr.Dataset(
             {
+                "moment": (dims, moment_grid.astype(np.float32), {"units": "N m"}),
                 "slip": (dims, slip_grid, {"units": "cm"}),
                 "rise_time": (dims, rise_grid, {"units": "s"}),
                 "rupture_time": (dims, trup_grid, {"units": "s"}),
@@ -310,12 +363,21 @@ def convert_srf_to_stoch(
             }
             | ({} if sources is None else {"source": sources[i]}),
         )
+    total = sum(float(plane.moment.sum(dtype=np.float64)) for plane in planes.values())
+    expected = float(points["moment"].sum())
+    if not math.isclose(total, expected, rel_tol=_MOMENT_TOLERANCE):
+        raise ValueError(
+            f"The stoch slip model's total moment is {total:.6g} N m, but the rupture's "
+            f"is {expected:.6g} N m."
+        )
     return xr.DataTree.from_dict(
         {"/": xr.Dataset(attrs={"dx": dx, "dy": dy}), **planes}
     )
 
 
 _CELL_TOLERANCE = 1e-9
+# Room for the single precision of the kernels and the grids.
+_MOMENT_TOLERANCE = 1e-4
 
 
 def _n_cells(extent: float, resolution: float) -> int:
@@ -434,7 +496,8 @@ def generate_stoch(
     Raises
     ------
     ValueError
-        If the rupture is an SRF and the sources' `hf` sections differ.
+        If the rupture is an SRF and the sources' `hf` sections differ, or the slip
+        model does not keep the rupture's total moment.
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     stoch_config = StochConfig.read_from_realisation_or_defaults(
@@ -452,7 +515,11 @@ def generate_stoch(
         header = pd.DataFrame(map(dataclasses.asdict, rupture.planes))
         points = pd.DataFrame(
             {
-                "slip": rupture.slip_m * 100.0,  # cm, as an SRF holds it
+                # In the units an SRF holds them.
+                "slip": rupture.slip_m * 100.0,
+                "area": rupture.area_m2 * 1e4,
+                "vs": rupture.shear_speed_km_s * 1e5,
+                "den": rupture.density_g_cm3,
                 "rake": rupture.rake_deg,
                 "rise": rupture.pulse_duration_s,
                 "tinit": rupture.onset_s,
@@ -471,6 +538,14 @@ def generate_stoch(
         header, points, sources = srf_file.header, srf_file.points, None
         stress_drop = realisations.agreed(hf).source["stress_drop_bars"]
         stress_drop_bars = [stress_drop] * len(header)
+    points = points.assign(
+        moment=point_moments(
+            points,
+            HFVelocityModel1D.read_from_realisation_or_defaults(
+                realisation_ffp, metadata.defaults_version
+            ),
+        )
+    )
     lengths = header["len"].to_numpy(dtype=np.float64)
     widths = header["wid"].to_numpy(dtype=np.float64)
     dx = stoch_resolution(
