@@ -275,7 +275,7 @@ def convert_srf_to_stoch(
     Raises
     ------
     ValueError
-        If the slip model's total moment is not the points'.
+        If a plane's moment, or the slip model's total, is not the points'.
     """
     planes = {}
     for i, (segment, stress_drop_profile) in enumerate(
@@ -312,6 +312,8 @@ def convert_srf_to_stoch(
         # The kernels average, so scale by the points per cell to sum.
         moment = segment["moment"].to_numpy(dtype=np.float64).reshape(ndip, nstk)
         moment_grid = (wy @ moment @ wx.T) * (dx * nstk / length) * (dy * ndip / width)
+        # Per plane, so that errors in two planes cannot cancel in the total.
+        _check_moment(f"plane {i}'s", moment_grid.sum(), moment.sum())
         trup_grid = _weighted_box_mean(tinit, np.ones_like(tinit), wy, wx)
         rise_grid = _weighted_box_mean(rise, slip, wy, wx, empty=1e-5)
 
@@ -363,13 +365,9 @@ def convert_srf_to_stoch(
             }
             | ({} if sources is None else {"source": sources[i]}),
         )
+    # The total also catches points that belong to no plane.
     total = sum(float(plane.moment.sum(dtype=np.float64)) for plane in planes.values())
-    expected = float(points["moment"].sum())
-    if not math.isclose(total, expected, rel_tol=_MOMENT_TOLERANCE):
-        raise ValueError(
-            f"The stoch slip model's total moment is {total:.6g} N m, but the rupture's "
-            f"is {expected:.6g} N m."
-        )
+    _check_moment("the total", total, points["moment"].sum())
     return xr.DataTree.from_dict(
         {"/": xr.Dataset(attrs={"dx": dx, "dy": dy}), **planes}
     )
@@ -378,6 +376,15 @@ def convert_srf_to_stoch(
 _CELL_TOLERANCE = 1e-9
 # Room for the single precision of the kernels and the grids.
 _MOMENT_TOLERANCE = 1e-4
+
+
+def _check_moment(whose: str, stoch: float, rupture: float) -> None:
+    """Raise a ValueError if the slip model does not keep the rupture's moment (N m)."""
+    if not math.isclose(stoch, rupture, rel_tol=_MOMENT_TOLERANCE):
+        raise ValueError(
+            f"The stoch slip model does not keep the rupture's moment: {whose} moment "
+            f"is {stoch:.6g} N m, but the rupture's is {rupture:.6g} N m."
+        )
 
 
 def _n_cells(extent: float, resolution: float) -> int:
@@ -497,7 +504,7 @@ def generate_stoch(
     ------
     ValueError
         If the rupture is an SRF and the sources' `hf` sections differ, or the slip
-        model does not keep the rupture's total moment.
+        model does not keep the moment of every plane of the rupture.
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     stoch_config = StochConfig.read_from_realisation_or_defaults(

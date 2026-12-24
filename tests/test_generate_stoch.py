@@ -341,6 +341,23 @@ def test_convert_srf_to_stoch_checks_the_total_moment(synthetic_srf: SrfFile) ->
         )
 
 
+def test_convert_srf_to_stoch_checks_each_planes_moment(
+    synthetic_srf: SrfFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Moment moved from one plane to another is an error, though the total is right."""
+    first, second = (
+        float(p.moment.sum()) for p in planes(convert(synthetic_srf, 2.0, 2.0))
+    )
+    # One kernel along strike then one down dip for each plane.
+    scales = iter([1.1, 1.0, 1.0 - 0.1 * first / second, 1.0])
+    monkeypatch.setattr(
+        "workflow.scripts.generate_stoch._box_average_matrix",
+        lambda *args, **kwargs: _box_average_matrix(*args, **kwargs) * next(scales),
+    )
+    with pytest.raises(ValueError, match="plane 0's moment"):
+        convert(synthetic_srf, 2.0, 2.0)
+
+
 def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
     synthetic_srf: SrfFile,
 ) -> None:
