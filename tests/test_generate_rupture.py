@@ -652,7 +652,12 @@ def test_stoch_from_fields_matches_stoch_from_their_srf(tmp_path: Path) -> None:
         assert fields_plane.attrs.pop("source") == "sw"
         assert fields_plane.attrs == pytest.approx(srf_plane.attrs, rel=1e-6)
         for name, grid in fields_plane.data_vars.items():
-            np.testing.assert_array_equal(grid.values, srf_plane[name].values)
+            # The SRF rounds each point's area and rock, and so its moment.
+            np.testing.assert_allclose(
+                grid.values,
+                srf_plane[name].values,
+                rtol=1e-6 if name == "moment" else 0,
+            )
 
 
 INTERFACE = defaults.source_overrides(VERSION, "interface", 20.0)
