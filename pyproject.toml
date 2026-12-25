@@ -70,7 +70,7 @@ constraint-dependencies = ["zfpy!=1.0.1.post0"]
 
 [tool.uv.sources]
 # Unreleased. Replace with a released version before merging.
-hf-simulation = { git = "https://github.com/ucgmsim/high-frequency.git", rev = "494cf5a10eee4b4af918f435c610b3f376fed580" }
+hf-simulation = { git = "https://github.com/ucgmsim/high-frequency.git", rev = "7203427321ff67140281623eb5c511809c2e4c0c" }
 
 [tool.ty.src]
 # Generated/dynamic schema definitions that ty cannot usefully analyse.
