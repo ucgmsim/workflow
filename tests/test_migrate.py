@@ -162,6 +162,25 @@ def test_nested_unknown_keys_are_trimmed(realisation: Path) -> None:
     assert (Action.TRIM, "hf") in prompter.asked
 
 
+def test_removed_hf_keys_are_trimmed_and_reported_with_their_values(
+    realisation: Path,
+) -> None:
+    """A realisation from before hf-sim traced only the direct ray says what it asked
+    for as it loses it."""
+    data = read(realisation)
+    data["hf"]["path"]["rayset"] = [1, 2]
+    data["hf"]["site"] = {"fmax_hz": 10.0}
+    write(realisation, data)
+
+    result = run_migrate(Answers(trim=True), realisation)
+
+    assert not result.errors
+    assert "rayset" not in result.migrated["hf"]["path"]
+    assert "site" not in result.migrated["hf"]
+    assert "hf: removed path.rayset=[1, 2]" in result.changes
+    assert "hf: removed site={'fmax_hz': 10.0}" in result.changes
+
+
 def test_declining_trim_reports_error(realisation: Path) -> None:
     data = read(realisation)
     data["bb"]["unknown"] = 1

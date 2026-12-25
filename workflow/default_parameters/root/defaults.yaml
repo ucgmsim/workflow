@@ -68,10 +68,7 @@ hf:
     rupture_velocity:
       sigma: 0.1
   path:
-    rayset: [1]
     path_duration_model: 11
-  site:
-    fmax_hz: 10.0
   record:
     dt: 0.01
 stoch:

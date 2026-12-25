@@ -263,6 +263,30 @@ def test_hf_schema_rejects_invalid_stress_drop_profile(profile: dict) -> None:
         schemas.HF_CONFIG_SCHEMA.validate(hf)
 
 
+@pytest.mark.parametrize("model", [1, 2])
+def test_hf_schema_rejects_removed_path_duration_models(model: int) -> None:
+    """The hand-adjusted WUS and ENA durations went, and the error names what is left."""
+    hf = _hf_config(50.0)
+    hf["path"]["path_duration_model"] = model
+    with pytest.raises(SchemaError, match=rf"11 \(BT2014\).*not {model}"):
+        schemas.HF_CONFIG_SCHEMA.validate(hf)
+
+
+@pytest.mark.parametrize("rayset", [[1], [1, 2]])
+def test_hf_schema_rejects_the_removed_rayset(rayset: list[int]) -> None:
+    """Only the direct ray is left, so a file asking for others cannot be ignored."""
+    hf = _hf_config(50.0)
+    hf["path"]["rayset"] = rayset
+    with pytest.raises(SchemaError, match="rayset"):
+        schemas.HF_CONFIG_SCHEMA.validate(hf)
+
+
+def test_hf_schema_rejects_the_removed_fmax() -> None:
+    hf = _hf_config(50.0) | {"site": {"fmax_hz": 10.0}}
+    with pytest.raises(SchemaError, match="fmax_hz"):
+        schemas.HF_CONFIG_SCHEMA.validate(hf)
+
+
 def test_rupture_generation_accepts_roughness() -> None:
     """`roughness` is optional, and a source can give its own."""
     assert "roughness" not in schemas.RUPTURE_GENERATION_SCHEMA.validate(
