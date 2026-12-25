@@ -54,7 +54,7 @@ def planes(stoch: xr.DataTree) -> list[xr.Dataset]:
 
 @pytest.fixture
 def synthetic_srf() -> SrfFile:
-    """Build a small synthetic (version 1.0) SRF with random slip."""
+    """Build a small synthetic (version 2.0) SRF with random slip."""
     seed = 1
     rng = np.random.default_rng(seed)
     header = pd.DataFrame(
@@ -88,6 +88,8 @@ def synthetic_srf() -> SrfFile:
             "stk": np.repeat(header["stk"].to_numpy(), points_per_plane),
             "dip": 60.0,
             "area": 1e6,
+            "vs": rng.uniform(2e5, 4e5, n_points),
+            "den": rng.uniform(2.0, 3.0, n_points),
             "tinit": rng.uniform(0, 10, n_points),
             "dt": DT,
             "rake": rng.uniform(0, 360, n_points),
@@ -103,7 +105,7 @@ def synthetic_srf() -> SrfFile:
     slipt1 = sp.csr_array(
         (data, indices, indptr), shape=(n_points, int(nt.max())), dtype=np.float32
     )
-    return SrfFile("1.0", header, points, slipt1)
+    return SrfFile("2.0", header, points, slipt1)
 
 
 @pytest.fixture
@@ -135,15 +137,28 @@ def fine_moment(srf_file: SrfFile, i: int) -> float:
     return float(srf_file.segments[i]["slip"].sum() * patch_area)
 
 
+def seismic_moment(srf_file: SrfFile, i: int) -> float:
+    """Seismic moment (N m) of plane `i` of an SRF, from its own rigidity."""
+    segment = srf_file.segments[i]
+    return float(
+        (segment["area"] * segment["slip"] * segment["den"] * segment["vs"] ** 2).sum()
+        * 1e-7
+    )
+
+
 def assert_moment_preserved(
     srf_file: SrfFile, stoch: xr.DataTree, rel: float = 1e-5
 ) -> None:
-    """Each stoch plane has the same slip x area as its SRF plane."""
+    """Each stoch plane has the same slip x area, and seismic moment, as its SRF plane."""
     cell_area = stoch.attrs["dx"] * stoch.attrs["dy"]
     assert len(planes(stoch)) == len(srf_file.header)
     for i, plane in enumerate(planes(stoch)):
         coarse_moment = float(plane.slip.values.sum()) * cell_area
         assert coarse_moment == pytest.approx(fine_moment(srf_file, i), rel=rel)
+        assert float(plane.moment.values.sum()) == pytest.approx(
+            seismic_moment(srf_file, i), rel=rel
+        )
+        assert (plane.moment.values >= 0).all()
 
 
 # --- _box_average_matrix -----------------------------------------------------
@@ -265,6 +280,27 @@ def test_convert_srf_to_stoch_preserves_moment(
     the sum of slip x area to be unchanged.
     """
     assert_moment_preserved(synthetic_srf, convert(synthetic_srf, dx, dy))
+
+
+def test_convert_srf_to_stoch_moment_follows_rigidity(two_patch_srf: SrfFile) -> None:
+    """A cell's moment weighs each patch's slip by that patch's own rigidity."""
+    two_patch_srf.points["slip"] = [10.0, 10.0]
+    two_patch_srf.points["area"] = 0.25e10  # 0.5 km x 0.5 km, in cm2
+    two_patch_srf.points["den"] = 2.5
+    two_patch_srf.points["vs"] = [2e5, 4e5]
+    (plane,) = planes(convert(two_patch_srf, 2.0, 2.0))
+    # mu = den * vs**2 is 10 and 40 GPa: 0.1 m of slip over 0.25 km2 each.
+    expected = 0.1 * 0.25e6 * (10e9 + 40e9)
+    assert plane.moment.values.sum() == pytest.approx(expected)
+
+
+def test_convert_srf_to_stoch_refuses_points_without_rigidity(
+    synthetic_srf: SrfFile,
+) -> None:
+    """A version 1.0 SRF has no rigidity, so its moment is unknown."""
+    synthetic_srf.points = synthetic_srf.points.drop(columns=["vs", "den"])
+    with pytest.raises(ValueError, match="den, vs"):
+        convert(synthetic_srf, 2.0, 2.0)
 
 
 def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
