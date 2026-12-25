@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import threadpoolctl
 import xarray as xr
 from hypothesis import given
 from hypothesis import strategies as st
@@ -493,3 +494,26 @@ def test_station_seeds_on_name_only(seed: int, stations: list[str]) -> None:
     # one.
     for station, expected_seed in zip(stations, station_seeds):
         assert hf_simulation.station_seeds(seed, [station]).item() == expected_seed
+
+
+def test_a_chunk_is_simulated_on_one_blas_thread() -> None:
+    """Several BLAS threads in each worker would compete for the cores."""
+    threads = []
+
+    def simulate(**_: object) -> np.ndarray:
+        threads.extend(
+            library["num_threads"]
+            for library in threadpoolctl.threadpool_info()
+            if library["user_api"] == "blas"
+        )
+        return np.zeros((3, 2))
+
+    station = {"longitude": 172.0, "latitude": -43.0, "kappa_s": 0.045}
+    station |= {"q_frequency_exponent": 0.6, "seed": 1}
+    chunk = xr.Dataset(
+        {name: ("station", [value]) for name, value in station.items()},
+        coords={"station": ["A"]},
+    )
+    with threadpoolctl.threadpool_limits(limits=2, user_api="blas"):
+        hf_sim._simulate_chunk(chunk, np.arange(2), simulate)
+    assert set(threads) == {1}

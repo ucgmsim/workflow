@@ -232,10 +232,13 @@ def _simulate_chunk(
     # In the order `Station` takes them, then the seed.
     columns = ["longitude", "latitude", "kappa_s", "q_frequency_exponent", "seed"]
     rows = zip(*(station_chunk[name].values for name in columns), strict=True)
-    for i, (*site, seed) in enumerate(rows):
-        waveform[:, i] = simulate(
-            station=hf_simulation.Station(*site), rng=np.random.default_rng(seed)
-        )
+    # One BLAS thread, or the workers compete for the cores. Set here and not when a worker
+    # starts, because the limit only reaches libraries that are already loaded.
+    with threadpoolctl.threadpool_limits(limits=1, user_api="blas"):
+        for i, (*site, seed) in enumerate(rows):
+            waveform[:, i] = simulate(
+                station=hf_simulation.Station(*site), rng=np.random.default_rng(seed)
+            )
     # `hf_simulation` already uses the workflow's component labels, but orders them
     # 090, 000, ver; waveform files store them in `Component` order.
     return xr.DataArray(
@@ -332,12 +335,9 @@ def run_hf(
     )
     with (
         # The simulation holds the GIL much of the time, so each dask thread hands its
-        # chunk to a process. One BLAS thread in each, or they compete for the cores.
+        # chunk to a process.
         ProcessPoolExecutor(
-            num_workers,
-            mp_context=multiprocessing.get_context("forkserver"),
-            initializer=threadpoolctl.threadpool_limits,
-            initargs=(1, "blas"),
+            num_workers, mp_context=multiprocessing.get_context("forkserver")
         ) as pool,
         dask.config.set(scheduler="threads", num_workers=num_workers),
         TqdmCallback(desc="Station chunks"),
