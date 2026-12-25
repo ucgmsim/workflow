@@ -1497,22 +1497,13 @@ class RuptureVelocity(PerSourceConfiguration):
 class HFConfig(PerSourceConfiguration):
     """High frequency simulation configuration.
 
-    **Mirrors `hf_simulation.HfConfig` group for group and field for field**, so this
-    section can be deserialised straight into it rather than translated. Keep it that way:
-    a translation layer between two descriptions of the same physics is the thing that
-    drifts.
+    `hf-sim` passes these to `hf_simulation`. Its other inputs come from elsewhere: the
+    record's duration from the domain, the rupture-velocity multipliers from
+    :class:`RuptureVelocity`, because SRF generation reads the same physical values, and
+    `kappa_s` and `q_frequency_exponent` from the site table (see `workflow.sites`).
 
-    Two of that class's inputs are deliberately absent. `record.duration_s` is computed
-    from the domain, and the three `source.rupture_velocity` multipliers live in
-    :class:`RuptureVelocity` because SRF generation reads the same physical values. Both
-    are injected by `hf-sim`.
-
-    One field here is not in that class at all: `source.stress_drop_bars`. The
-    simulation takes the stress parameter per subfault; the realisation keeps one value,
-    or a profile of it with depth (`depth_km` and `values`), and `generate-stoch` gives
-    every subfault the value at its own depth. The per-station
-    `kappa_s` and `q_frequency_exponent` are site parameters, read from the site table
-    (see `workflow.sites`).
+    `source.stress_drop_bars` is one value, or a profile of it with depth (`depth_km` and
+    `values`), and `generate-stoch` gives every subfault the value at its own depth.
 
     `segments` gives a source its own values, as `rupture_generation`'s does.
     `generate-stoch` gives each source's subfaults its own stress parameter; `hf-sim`
@@ -1524,13 +1515,11 @@ class HFConfig(PerSourceConfiguration):
     _schema: ClassVar[Schema] = schemas.HF_CONFIG_SCHEMA
 
     source: dict[str, Any]
-    """Radiation strength and rupture speed. See `hf_simulation.SourceParameters`."""
+    """Radiation strength, corner frequency and rupture-velocity scatter."""
     path: dict[str, Any]
-    """Rays and attenuation. See `hf_simulation.PathParameters`."""
-    site: dict[str, Any]
-    """The near-surface. See `hf_simulation.SiteParameters`."""
+    """How duration grows with distance."""
     record: dict[str, Any]
-    """Duration and sample interval. See `hf_simulation.RecordParameters`."""
+    """Sample interval."""
 
     @property
     def dt(self) -> float:

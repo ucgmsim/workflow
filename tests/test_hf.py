@@ -1,7 +1,5 @@
 import dataclasses
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -11,90 +9,28 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import hf_simulation
-from hf_simulation import (
-    FaultSegment,
-    HfConfig,
-    PathDurationModel,
-    Ray,
-    RecordParameters,
-    Simulator,
-    SlipModel,
-    VelocityModel1D,
-)
-from workflow import defaults
+from source_modelling import sources
+from workflow import defaults, sites
+from workflow.bounding_box import BoundingBox
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
+    DomainParameters,
     HFConfig,
+    HFVelocityModel1D,
+    RealisationMetadata,
     RuptureVelocity,
+    Seeds,
+    SourceConfig,
 )
 from workflow.scripts import generate_stoch, hf_sim
-
-
-def test_build_config_mirrors_the_realisation() -> None:
-    """The realisation's `hf` section reaches `hf_simulation.HfConfig` unchanged.
-
-    The two structures mirror each other group for group, so `build_config` is a splat plus
-    the two values the realisation deliberately does not carry: the record duration, which
-    the domain computes, and the rupture-velocity multipliers, which live in their own
-    section because SRF generation reads them too. The per-subfault stress drop is left
-    out, to be broadcast elsewhere. This pins all three parts of that.
-    """
-    hf_config = HFConfig(
-        source={
-            "stress_drop_bars": 50.0,
-            "corner_frequency_constant": 2.5,
-            "corner_frequency_alpha": 0.1,
-            "rupture_velocity": {"sigma": 0.1},
-        },
-        path={"rayset": [1, 2], "path_duration_model": 11},
-        site={"fmax_hz": 20.0},
-        record={"dt": 0.005},
-    )
-    rupture_velocity = RuptureVelocity(
-        rvfrac=0.8,
-        rvfrac_shal=0.7,
-        rvfrac_deep=0.9,
-        shallow_depth=1.0,
-        shallow_transition_range=1,
-        deep_depth=2.0,
-        deep_transition_range=1,
-        rvfrac_slip_sig=None,
-    )
-    # A bounding box is not needed to read one field off it.
-    domain = SimpleNamespace(duration=100.0)
-
-    config = hf_sim._build_config(hf_config, rupture_velocity, domain, ["a"])  # ty: ignore[invalid-argument-type]
-
-    # Splatted through unchanged.
-    assert config.source.corner_frequency_constant == 2.5
-    assert config.site.fmax_hz == 20.0
-    assert config.record.dt == 0.005
-    # Ints become the enums the simulation takes.
-    assert config.path.rayset == (Ray.DIRECT, Ray.MOHO_REFLECTION)
-    assert config.path.path_duration_model is PathDurationModel.BOORE_THOMPSON_2014
-    # Injected, because the `hf` section does not carry them.
-    assert config.record.duration_s == 100.0
-    assert config.source.rupture_velocity.fraction == 0.8
-    assert config.source.rupture_velocity.shallow == 0.7
-    assert config.source.rupture_velocity.deep == 0.9
-    # ... but the sigma does come from the `hf` section.
-    assert config.source.rupture_velocity.sigma == 0.1
-    # Left out: generate-stoch writes it per subfault into the slip model instead.
-    assert not hasattr(config.source, "stress_drop_bars")
-
 
 VERSION = DefaultsVersion.v26_7_1Hz
 SLAB = defaults.source_overrides(VERSION, "slab", 50.0)
 
 
-def test_build_config_takes_the_values_every_source_shares() -> None:
-    """Sources may differ in rupture velocity, which each segment takes for itself, and
-    in the stress parameter, which `generate-stoch` applies per subfault. The event's
-    rupture velocity is the section's own."""
-    rupture_velocity = dataclasses.replace(
-        RuptureVelocity.read_from_defaults(VERSION),
-        segments={"slab": SLAB["rupture_velocity"]},
-    )
+def test_event_config_leaves_out_the_stress_parameter() -> None:
+    """Sources may differ in the stress parameter, which `generate-stoch` applies per
+    subfault, and share the rest."""
     hf_config = dataclasses.replace(
         HFConfig.read_from_defaults(VERSION),
         segments={
@@ -102,43 +38,32 @@ def test_build_config_takes_the_values_every_source_shares() -> None:
             "crustal": {"source": {"stress_drop_bars": 1.0}},
         },
     )
-    config = hf_sim._build_config(
-        hf_config,
-        rupture_velocity,
-        SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
-        ["slab", "crustal"],
-    )
-    assert config.source.rupture_velocity.fraction == rupture_velocity.rvfrac
-    assert config.source.rupture_velocity.shallow == rupture_velocity.rvfrac_shal
+    config = hf_sim._event_config(hf_config, ["slab", "crustal"])
+    assert config.source == {
+        "corner_frequency_constant": 2.1,
+        "corner_frequency_alpha": 0.1,
+        "rupture_velocity": {"sigma": 0.1},
+    }
+    assert "stress_drop_bars" in hf_config.source
 
 
-def test_build_config_refuses_sources_that_differ() -> None:
+def test_event_config_refuses_sources_that_differ() -> None:
     """The simulation takes one `hf`, less the stress parameter, for the whole event."""
     hf_config = dataclasses.replace(
         HFConfig.read_from_defaults(VERSION),
         segments={"slab": {"source": {"corner_frequency_constant": 3.0}}},
     )
     with pytest.raises(ValueError, match=r"sources' hf differ") as error:
-        hf_sim._build_config(
-            hf_config,
-            RuptureVelocity.read_from_defaults(VERSION),
-            SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
-            ["slab", "crustal"],
-        )
+        hf_sim._event_config(hf_config, ["slab", "crustal"])
     assert "slab:" in str(error.value) and "crustal:" in str(error.value)
 
 
-def test_build_config_refuses_segments_of_no_source() -> None:
+def test_event_config_refuses_segments_of_no_source() -> None:
     hf_config = dataclasses.replace(
         HFConfig.read_from_defaults(VERSION), segments={"elsewhere": SLAB["hf"]}
     )
     with pytest.raises(ValueError, match="elsewhere"):
-        hf_sim._build_config(
-            hf_config,
-            RuptureVelocity.read_from_defaults(VERSION),
-            SimpleNamespace(duration=100.0),  # ty: ignore[invalid-argument-type]
-            ["slab"],
-        )
+        hf_sim._event_config(hf_config, ["slab"])
 
 
 def _write_stoch(
@@ -221,49 +146,55 @@ def test_read_stoch_matches_the_engine_that_wrote_the_file(tmp_path: Path) -> No
     assert [i for i, plane in enumerate(planes) if "source" not in plane.attrs] == [3]
 
 
-@pytest.fixture
-def recorded_segments(monkeypatch: pytest.MonkeyPatch) -> None:
-    """FaultSegment, SlipModel and the taper are opaque, so record what they are given."""
-    monkeypatch.setattr(hf_sim, "FaultSegment", dict)
-    monkeypatch.setattr(hf_sim, "SlipModel", list)
-    monkeypatch.setattr(hf_sim, "RuptureVelocityTaper", dict)
-
-
 RUPTURE_VELOCITIES = dataclasses.replace(
     RuptureVelocity.read_from_defaults(VERSION),
     segments={"slab": SLAB["rupture_velocity"]},
 ).for_sources(["crustal", "slab"])
 
 
-@pytest.mark.usefixtures("recorded_segments")
-def test_build_slip_model_reads_every_grid_from_the_stoch_file(tmp_path: Path) -> None:
-    """Each plane of the slip model, stress parameter included, comes from the file."""
+def _build_sources(
+    stoch_ffp: Path,
+    rupture_velocities: dict[str, RuptureVelocity] = RUPTURE_VELOCITIES,
+    sigma: float = 0.1,
+    seed: int = 1,
+) -> hf_simulation.Sources:
+    return hf_sim._build_sources(
+        stoch_ffp, rupture_velocities, sigma, np.random.default_rng(seed)
+    )
+
+
+def test_build_sources_reads_every_plane_of_the_stoch_file(tmp_path: Path) -> None:
+    """The planes' subfaults follow each other, in SRF order, down dip then along strike."""
     stoch_ffp = tmp_path / "stoch.h5"
     planes = _write_stoch(stoch_ffp, ["crustal", "crustal"])
 
-    segments = cast(
-        list[dict[str, Any]],
-        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.1),
+    table = _build_sources(stoch_ffp)
+
+    for field, name in [
+        ("moment_n_m", "moment"),
+        ("rupture_time_s", "rupture_time"),
+        ("stress_drop_bars", "stress_drop"),
+    ]:
+        expected = np.concatenate(
+            [plane[name].values.ravel() for plane in planes.values()]
+        )
+        np.testing.assert_array_equal(getattr(table, field), expected)
+    assert (table.area_km2 == 1.25 * 1.5).all()
+    assert (table.strike_deg == 45.5).all()
+    assert (table.dip_deg == 60.25).all()
+    assert (table.rake_deg == 92.7).all()
+
+    # The first plane is 2 by 3 cells and the second 1 by 4.
+    down_dip = np.array([0.5, 0.5, 0.5, 1.5, 1.5, 1.5, 0.5, 0.5, 0.5, 0.5]) * 1.5
+    np.testing.assert_allclose(
+        table.depth_km, 1.5 + down_dip * np.sin(np.radians(60.25))
     )
-
-    assert len(segments) == len(planes)
-    for segment, plane in zip(segments, planes.values()):
-        assert segment["longitude_deg"] == plane.attrs["longitude"]
-        assert segment["strike_deg"] == plane.attrs["strike"]
-        assert segment["rake_deg"] == plane.attrs["rake"]
-        assert segment["subfault_length_km"] == 1.25
-        assert segment["subfault_width_km"] == 1.5
-        for keyword, name in [
-            ("moment_n_m", "moment"),
-            ("rise_time_s", "rise_time"),
-            ("rupture_time_s", "rupture_time"),
-            ("stress_drop_bars", "stress_drop"),
-        ]:
-            assert segment[keyword].dtype == np.float32
-            np.testing.assert_array_equal(segment[keyword], plane[name].values)
+    # A row is centred on the plane's origin, but for its distance down dip.
+    np.testing.assert_allclose(table.longitude_deg[:3].mean(), 172.0, atol=0.01)
+    np.testing.assert_allclose(table.latitude_deg[6:].mean(), -44.0, atol=0.01)
 
 
-def test_build_slip_model_rejects_a_stoch_file_without_moment(tmp_path: Path) -> None:
+def test_build_sources_rejects_a_stoch_file_without_moment(tmp_path: Path) -> None:
     """An older file holds only slip, whose moment depends on rigidity it does not have."""
     stoch_ffp = tmp_path / "stoch.h5"
     planes = _write_stoch(stoch_ffp, ["crustal", "crustal"])
@@ -273,34 +204,25 @@ def test_build_slip_model_rejects_a_stoch_file_without_moment(tmp_path: Path) ->
     ).to_netcdf(stoch_ffp, engine="h5netcdf")
 
     with pytest.raises(ValueError, match="Regenerate it with generate-stoch"):
-        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.1)
+        _build_sources(stoch_ffp)
 
 
-@pytest.mark.usefixtures("recorded_segments")
-def test_build_slip_model_gives_each_segment_its_sources_rupture_velocity(
+def test_build_sources_gives_each_plane_its_sources_rupture_velocity(
     tmp_path: Path,
 ) -> None:
     stoch_ffp = tmp_path / "stoch.h5"
     _write_stoch(stoch_ffp, ["crustal", "slab"])
 
-    segments = cast(
-        list[dict[str, Any]],
-        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.2),
-    )
+    speed = _build_sources(stoch_ffp, sigma=0.0).rupture_speed_fraction
 
-    for segment, source in zip(segments, ["crustal", "slab"]):
-        rupture_velocity = RUPTURE_VELOCITIES[source]
-        assert segment["rupture_velocity"] == {
-            "fraction": rupture_velocity.rvfrac,
-            "shallow": rupture_velocity.rvfrac_shal,
-            "deep": rupture_velocity.rvfrac_deep,
-            "sigma": 0.2,
-        }
-    assert segments[0]["rupture_velocity"] != segments[1]["rupture_velocity"]
+    # Every subfault is shallower than 5 km, so in the shallow weak zone.
+    crustal, slab = (RUPTURE_VELOCITIES[name] for name in ("crustal", "slab"))
+    np.testing.assert_allclose(speed[:6], crustal.rvfrac * crustal.rvfrac_shal)
+    np.testing.assert_allclose(speed[6:], slab.rvfrac * slab.rvfrac_shal)
+    assert speed[0] != speed[-1]
 
 
-@pytest.mark.usefixtures("recorded_segments")
-def test_build_slip_model_takes_what_sources_share_for_a_plane_of_no_source(
+def test_build_sources_takes_what_sources_share_for_a_plane_of_no_source(
     tmp_path: Path,
 ) -> None:
     """A plane from an SRF, which does not say its source, could be any of them."""
@@ -308,82 +230,235 @@ def test_build_slip_model_takes_what_sources_share_for_a_plane_of_no_source(
     _write_stoch(stoch_ffp, ["crustal", None])
 
     with pytest.raises(ValueError, match=r"sources' rupture_velocity differ"):
-        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.1)
+        _build_sources(stoch_ffp)
 
-    agreeing = {
-        "crustal": RUPTURE_VELOCITIES["slab"],
-        "slab": RUPTURE_VELOCITIES["slab"],
-    }
-    segments = cast(
-        list[dict[str, Any]], hf_sim._build_slip_model(stoch_ffp, agreeing, 0.1)
+    slab = RUPTURE_VELOCITIES["slab"]
+    table = _build_sources(stoch_ffp, {"crustal": slab, "slab": slab}, sigma=0.0)
+    np.testing.assert_allclose(
+        table.rupture_speed_fraction, slab.rvfrac * slab.rvfrac_shal
     )
+
+
+def test_deep_weak_zone_starts_below_the_deepest_hypocentre_of_any_plane(
+    tmp_path: Path,
+) -> None:
+    """Where one plane nucleates decides the zone for all of them."""
+    stoch_ffp = tmp_path / "stoch.h5"
+    planes = _write_stoch(stoch_ffp, ["crustal", "crustal"])
+    for plane in planes.values():
+        plane.attrs |= {"dip": 90.0, "dtop": 17.0, "dhypo": -999.0}
+    tree = {"/": xr.Dataset(attrs={"dx": 1.25, "dy": 1.5}), **planes}
+    crustal = RUPTURE_VELOCITIES["crustal"]
+
+    xr.DataTree.from_dict(tree).to_netcdf(stoch_ffp, engine="h5netcdf")
+    # Subfaults at 17.75 and 19.25 km are between 15 and 20 km, where it fades in.
     assert (
-        segments[1]["rupture_velocity"]["fraction"] == RUPTURE_VELOCITIES["slab"].rvfrac
+        _build_sources(stoch_ffp, sigma=0.0).rupture_speed_fraction < crustal.rvfrac
+    ).all()
+
+    planes["plane_1"].attrs["dhypo"] = 3.0
+    xr.DataTree.from_dict(tree).to_netcdf(stoch_ffp, engine="h5netcdf")
+    np.testing.assert_allclose(
+        _build_sources(stoch_ffp, sigma=0.0).rupture_speed_fraction, crustal.rvfrac
     )
 
 
-def test_simulate_chunk_passes_each_station_its_own_kappa_and_q() -> None:
-    """A block simulates each station with the kappa and Q from its own site."""
-    segment = FaultSegment(
-        longitude_deg=173.0,
-        latitude_deg=-43.0,
-        strike_deg=220.0,
-        dip_deg=70.0,
-        rake_deg=160.0,
-        top_depth_km=0.0,
-        subfault_length_km=1.5,
-        subfault_width_km=1.5,
-        hypocentre_along_strike_km=0.0,
-        hypocentre_down_dip_km=1.5,
-        moment_n_m=np.full((3, 4), 3e16, np.float32),
-        rise_time_s=np.full((3, 4), 0.5, np.float32),
-        rupture_time_s=np.zeros((3, 4), np.float32),
-        stress_drop_bars=np.full((3, 4), 50.0, np.float32),
+def test_rupture_speed_scatter_is_fixed_by_the_generator(tmp_path: Path) -> None:
+    stoch_ffp = tmp_path / "stoch.h5"
+    _write_stoch(stoch_ffp, ["crustal", "crustal"])
+
+    def scatter(sigma: float, seed: int) -> np.ndarray:
+        table = _build_sources(stoch_ffp, sigma=sigma, seed=seed)
+        return np.log(table.rupture_speed_fraction / (0.8 * 0.6))
+
+    first = scatter(0.1, 1)
+    np.testing.assert_array_equal(first, scatter(0.1, 1))
+    np.testing.assert_allclose(scatter(0.2, 1), 2 * first)
+    # Every subfault of every plane has its own.
+    assert len(np.unique(first)) == 10
+    assert not np.isclose(first, scatter(0.1, 2)).any()
+
+
+def test_build_layers_truncates_the_model_at_the_moho() -> None:
+    """The first layer at the Moho speed becomes the half-space."""
+    velocity_model = HFVelocityModel1D(
+        model=pd.DataFrame(
+            {
+                "thickness": [1.0, 2.0, 3.0, 4.0],
+                "Vp": [3.0, 5.0, 6.0, 8.0],
+                "Vs": [1.5, 2.8, 3.5, 4.6],
+                "rho": [2.1, 2.5, 2.7, 3.3],
+                "Qp": [100.0, 200.0, 400.0, 500.0],
+                "Qs": [50.0, 100.0, 200.0, 250.0],
+            }
+        )
     )
-    simulator = Simulator(
-        SlipModel([segment]),
-        VelocityModel1D(
-            thickness_km=np.array([1.0, 2.0, 0.0], np.float32),
-            vp_km_s=np.array([3.0, 5.0, 6.0]),
-            vsh_km_s=np.array([1.5, 2.8, 3.5]),
-            density_g_cm3=np.array([2.1, 2.5, 2.7]),
-            quality_factor_p=np.array([100.0, 200.0, 400.0], np.float32),
-            quality_factor_s=np.array([50.0, 100.0, 200.0], np.float32),
-            vs_moho_km_s=999.9,
+    layers = hf_sim._build_layers(velocity_model)
+    np.testing.assert_array_equal(layers.thickness_km, [1.0, 2.0, 3.0, np.inf])
+    np.testing.assert_array_equal(layers.vs_km_s, [1.5, 2.8, 3.5, 4.6])
+    np.testing.assert_array_equal(layers.density_g_cm3, [2.1, 2.5, 2.7, 3.3])
+    np.testing.assert_array_equal(layers.qs, [50.0, 100.0, 200.0, 250.0])
+
+    velocity_model.vs_moho = 3.5
+    layers = hf_sim._build_layers(velocity_model)
+    np.testing.assert_array_equal(layers.thickness_km, [1.0, 2.0, np.inf])
+    np.testing.assert_array_equal(layers.qs, [50.0, 100.0, 200.0])
+
+
+HF_SEED = 7
+STATIONS = pd.DataFrame(
+    {
+        "latitude": [-43.2, -43.4, -43.6, -43.1, -43.9],
+        "longitude": [172.1, 172.4, 172.6, 172.9, 172.2],
+        "kappa_s": [0.03, 0.045, 0.06, 0.045, 0.02],
+        "q_frequency_exponent": [0.5, 0.6, 0.7, 0.6, 0.6],
+    },
+    index=pd.Index(["AAAA", "BBBB", "CCCC", "DDDD", "EEEE"], name=sites.INDEX),
+).reindex(columns=list(sites.COLUMNS), fill_value=500.0)
+
+
+@pytest.fixture
+def event(tmp_path: Path) -> Path:
+    """A directory with the inputs `hf-sim` reads: two small planes and five stations.
+
+    The record is 39.999 s at 0.01 s, which rounds to 4000 samples but truncates to 3999.
+    No constant is a default of the package's, so that one left to it would show.
+    """
+    realisation = tmp_path / "realisation.json"
+    point = sources.Point.from_lat_lon_depth(
+        np.array([-43.0, 172.0, 5000.0]),
+        length_m=1000.0,
+        width_m=1000.0,
+        strike=45.0,
+        dip=60.0,
+        dip_dir=135.0,
+    )
+    for section in (
+        RealisationMetadata(name="test", version="1", defaults_version=VERSION),
+        SourceConfig({"crustal": point}),
+        Seeds(1, 1, 1, 1, hf_seed=HF_SEED),
+        HFConfig(
+            source={
+                "stress_drop_bars": 50.0,
+                "corner_frequency_constant": 2.5,
+                "corner_frequency_alpha": 0.3,
+                "rupture_velocity": {"sigma": 0.2},
+            },
+            path={"path_duration_model": 12},
+            record={"dt": 0.01},
         ),
-        HfConfig(record=RecordParameters(duration_s=40.0)),
-    )
-    names = ["CHCH", "LINC"]
-    latitude = np.array([-43.4, -43.6], np.float32)
-    longitude = np.array([172.6, 172.4], np.float32)
-    seeds = hf_simulation.station_seeds(1234, names)
-    kappa_s = np.array([0.03, 0.06], np.float32)
-    q_frequency_exponent = np.array([0.5, 0.7], np.float32)
-    chunk = xr.Dataset(
-        {
-            "latitude": ("station", latitude),
-            "longitude": ("station", longitude),
-            "seed": ("station", seeds),
-            "kappa_s": ("station", kappa_s),
-            "q_frequency_exponent": ("station", q_frequency_exponent),
-        },
-        coords={"station": names},
-    )
-    # The default 0.005 s sample interval over the 40 s record.
-    time = np.arange(8000) * 0.005
+        DomainParameters(
+            domain=BoundingBox.from_centroid_bearing_extents(
+                np.array([-43.5, 172.5]), bearing=0.0, extent_x=100.0, extent_y=100.0
+            ),
+            depth=10.0,
+            duration=39.999,
+        ),
+    ):
+        section.write_to_realisation(realisation)
+    planes = _write_stoch(tmp_path / "stoch.h5", ["crustal", "crustal"])
+    for plane in planes.values():
+        plane["moment"] *= 1e15
+        plane["rupture_time"] /= 100.0
+        plane.attrs |= {"longitude": 172.0, "latitude": -43.0}
+    xr.DataTree.from_dict(
+        {"/": xr.Dataset(attrs={"dx": 1.25, "dy": 1.5}), **planes}
+    ).to_netcdf(tmp_path / "stoch.h5", engine="h5netcdf")
+    return tmp_path
 
-    chunked = hf_sim._simulate_chunk(chunk, time, simulator)
-    direct = simulator.run_stations(
-        latitude_deg=latitude,
-        longitude_deg=longitude,
-        station_seed=seeds,
-        kappa_s=kappa_s,
-        q_frequency_exponent=q_frequency_exponent,
+
+def _run_hf(event: Path, stations: pd.DataFrame = STATIONS) -> xr.Dataset:
+    sites.write_sites(stations, event / "stations.parquet")
+    hf_sim.run_hf(
+        event / "realisation.json",
+        event / "stoch.h5",
+        event / "stations.parquet",
+        event / "realisation.hf",
     )
-    assert np.abs(direct).max() > 0
-    np.testing.assert_array_equal(
-        chunked.sel(component=list(hf_simulation.COMPONENTS)).values, direct
-    )
+    return xr.load_dataset(event / "realisation.hf")
+
+
+def test_hf_sim_writes_each_stations_own_simulation(event: Path) -> None:
+    """Each record is `simulate`'s for that station's site and seed, with the shared
+    rupture and the realisation's constants, in the format bb-sim reads."""
+    dataset = _run_hf(event)
+
+    assert dataset.attrs == {
+        "start_sec": 0.0,
+        "dt": 0.01,
+        "nt": 4000,
+        "units": "cm/s^2",
+    }
+    waveform = dataset["waveform"]
+    assert waveform.dims == ("component", "station", "time")
+    assert waveform.shape == (3, 5, 4000)
+    assert waveform.dtype == np.float32
+    assert waveform["component"].values.tolist() == ["000", "090", "ver"]
+    np.testing.assert_allclose(waveform["time"], np.arange(4000) * 0.01)
+    assert set(dataset.data_vars) == {
+        "waveform",
+        "latitude",
+        "longitude",
+        "seed",
+        "vref",
+        "kappa_s",
+        "q_frequency_exponent",
+    }
+
+    velocity_model = HFVelocityModel1D.read_from_defaults(VERSION)
+    np.testing.assert_allclose(dataset["vref"], velocity_model.vs30)
+    seeds = hf_simulation.station_seeds(HF_SEED, STATIONS.index.to_list())
+    for (name, site), seed in zip(STATIONS.iterrows(), seeds):
+        assert dataset["seed"].sel(station=name).item() == seed
+        expected = hf_simulation.simulate(
+            _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED),
+            hf_sim._build_layers(velocity_model),
+            hf_simulation.Station(
+                site["longitude"],
+                site["latitude"],
+                site["kappa_s"],
+                site["q_frequency_exponent"],
+            ),
+            hf_simulation.BOORE_THOMPSON_2015,
+            duration_s=39.999,
+            dt_s=0.01,
+            rng=np.random.default_rng(seed),
+            c0=2.5,
+            c_alpha=0.3,
+        )
+        record = waveform.sel(station=name, component=list(hf_simulation.COMPONENTS))
+        assert np.abs(expected).max() > 0
+        np.testing.assert_allclose(record, expected, atol=1e-5 * np.abs(expected).max())
+
+
+def test_hf_sim_does_not_depend_on_chunks_or_station_order(
+    event: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    whole = _run_hf(event)
+
+    monkeypatch.setattr(hf_sim, "TARGET_CHUNK_BYTES", 1)
+    monkeypatch.setattr(hf_sim.utils, "get_available_cores", lambda: 1)
+    xr.testing.assert_identical(whole, _run_hf(event, STATIONS[::-1]))
+
+    some = _run_hf(event, STATIONS.iloc[[3, 1]])
+    xr.testing.assert_identical(whole.sel(station=some["station"]), some)
+
+
+@pytest.mark.parametrize(
+    ("model", "path_duration"),
+    [
+        (0, hf_simulation.GRAVES_PITARKA_2010),
+        (11, hf_simulation.BOORE_THOMPSON_2014),
+        (12, hf_simulation.BOORE_THOMPSON_2015),
+    ],
+)
+def test_every_path_duration_model_of_the_schema_has_its_duration(
+    model: int, path_duration: hf_simulation.PathDuration
+) -> None:
+    hf_config = HFConfig.read_from_defaults(VERSION).to_dict()
+    hf_config["path"]["path_duration_model"] = model
+    config = HFConfig.from_dict(hf_config)
+    assert hf_sim.PATH_DURATIONS[config.path["path_duration_model"]] is path_duration
 
 
 STATION_STRATEGY = st.text(
