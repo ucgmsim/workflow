@@ -310,7 +310,7 @@ def run_hf(
             # No station's stream: theirs come from hashes of this seed and their names.
             np.random.default_rng(seeds.hf_seed),
         ),
-        layers=_build_layers(velocity_model_1d),
+        medium=_build_layers(velocity_model_1d),
         path_duration=PATH_DURATIONS[config.path["path_duration_model"]],
         duration_s=domain_parameters.duration,
         dt_s=dt,
