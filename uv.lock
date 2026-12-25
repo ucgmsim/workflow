@@ -873,8 +873,8 @@ wheels = [
 
 [[package]]
 name = "hf-simulation"
-version = "2026.12.3.dev9+gc8a68bc0a"
-source = { git = "https://github.com/ucgmsim/high-frequency.git?rev=c8a68bc0acacdb76652972430a980e1277faf0ec#c8a68bc0acacdb76652972430a980e1277faf0ec" }
+version = "2026.12.3.dev10+g494cf5a10"
+source = { git = "https://github.com/ucgmsim/high-frequency.git?rev=494cf5a10eee4b4af918f435c610b3f376fed580#494cf5a10eee4b4af918f435c610b3f376fed580" }
 dependencies = [
     { name = "numpy" },
     { name = "pyproj" },
@@ -3440,7 +3440,7 @@ requires-dist = [
     { name = "deptry", marker = "extra == 'dev'" },
     { name = "duckdb", specifier = "<2" },
     { name = "h5py", specifier = ">=3.15.1" },
-    { name = "hf-simulation", git = "https://github.com/ucgmsim/high-frequency.git?rev=c8a68bc0acacdb76652972430a980e1277faf0ec" },
+    { name = "hf-simulation", git = "https://github.com/ucgmsim/high-frequency.git?rev=494cf5a10eee4b4af918f435c610b3f376fed580" },
     { name = "hypothesis", extras = ["numpy"], marker = "extra == 'test'", specifier = ">=6.0.0" },
     { name = "im-calculation", specifier = ">=2026.12.3" },
     { name = "npdlint", marker = "extra == 'dev'" },
