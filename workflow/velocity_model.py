@@ -10,12 +10,12 @@ from collections.abc import Callable
 
 import numpy as np
 import pyproj
-import shapely
 from nzcvm.config.grids.model import Projection
 from nzcvm.config.layers import LayerConfig
 from nzcvm.grids.points import points_grid
 from nzcvm.layers.pipeline import build_pipeline
 from nzcvm.models.surface import Surface
+from shapely.geometry.base import BaseGeometry
 
 from workflow.realisations import NZCVMSettings
 
@@ -56,7 +56,7 @@ def layers(
 def point_query(
     settings: NZCVMSettings,
     crs: pyproj.CRS,
-    geometry: shapely.Geometry,
+    geometry: BaseGeometry,
     exclude: tuple[type[LayerConfig], ...] = (),
     below_ground: bool = False,
 ) -> PointQuery:
@@ -73,7 +73,7 @@ def point_query(
     crs : pyproj.CRS
         The realisation's CRS, which the query's x and y and `geometry` are in.
         NZCVM reads its surface in the same CRS.
-    geometry : shapely.Geometry
+    geometry : BaseGeometry
         Outline every queried point lies in, (easting, northing) in `crs`, which
         picks the models to load.
     exclude : tuple of type
@@ -89,7 +89,8 @@ def point_query(
         The query.
     """
     pipeline = build_pipeline(geometry, layers(settings, exclude))
-    surface = Surface.load(settings.surface)
+    # In memory, or every query would read the DEM's tiles from disk again.
+    surface = Surface.load(settings.surface).hold(geometry.bounds)
     projection = Projection(crs=crs)
 
     def query(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> dict[str, np.ndarray]:
