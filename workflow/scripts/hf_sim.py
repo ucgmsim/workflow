@@ -195,9 +195,16 @@ def _build_slip_model(
     Raises
     ------
     ValueError
-        If a plane names no source and the sources' rupture velocities differ.
+        If a plane names no source and the sources' rupture velocities differ, or
+        has no `moment` grid.
     """
     dx, dy, planes = read_stoch(stoch_ffp)
+    if any("moment" not in plane for plane in planes):
+        # The simulation used to turn slip into moment with the 1D velocity model's
+        # rigidity, which is not the one the rupture was drawn with.
+        raise ValueError(
+            f"{stoch_ffp} has no subfault moments; regenerate it with generate-stoch"
+        )
 
     def taper(plane: xr.Dataset) -> RuptureVelocityTaper:
         if "source" in plane.attrs:
@@ -221,7 +228,7 @@ def _build_slip_model(
                 subfault_width_km=dy,
                 hypocentre_along_strike_km=plane.attrs["shypo"],
                 hypocentre_down_dip_km=plane.attrs["dhypo"],
-                slip=grid(plane, "slip"),
+                moment_n_m=grid(plane, "moment"),
                 rise_time_s=grid(plane, "rise_time"),
                 rupture_time_s=grid(plane, "rupture_time"),
                 stress_drop_bars=grid(plane, "stress_drop"),

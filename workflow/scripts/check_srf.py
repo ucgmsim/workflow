@@ -81,6 +81,27 @@ def srf_rigidity(realisation_ffp: Path, points: srf.Points) -> np.ndarray:
         # The columns are single precision, as the file holds them.
         return points.vs.astype(np.float64) ** 2 * points.density
 
+    return velocity_model_rigidity(realisation_ffp, points.dep)
+
+
+def velocity_model_rigidity(realisation_ffp: Path, depth_km: np.ndarray) -> np.ndarray:
+    """Return the shear modulus of the realisation's 1D velocity model at each depth.
+
+    This is the rigidity genslip computes slip with, and so the one to turn the slip
+    of an SRF without ``vs`` and ``density`` columns back into moment.
+
+    Parameters
+    ----------
+    realisation_ffp : Path
+        The path to the realisation.
+    depth_km : np.ndarray
+        The depths (km).
+
+    Returns
+    -------
+    np.ndarray
+        The shear modulus at each depth (dyne/cm^2).
+    """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     velocity_model = VelocityModel1D.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
@@ -88,7 +109,7 @@ def srf_rigidity(realisation_ffp: Path, points: srf.Points) -> np.ndarray:
     # Vs (km/s) -> cm/s is 1e5, so Vs^2 rho picks up 1e10 to be dyne/cm^2.
     mu = velocity_model["Vs"].to_numpy() ** 2 * velocity_model["rho"].to_numpy() * 1e10
     depth = velocity_model["thickness"].cumsum().to_numpy()
-    indices = np.minimum(len(depth) - 1, np.searchsorted(depth, points.dep))
+    indices = np.minimum(len(depth) - 1, np.searchsorted(depth, depth_km))
     return mu[indices]
 
 
