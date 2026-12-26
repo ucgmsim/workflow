@@ -296,16 +296,14 @@ def run_hf(
     medium = ray_tracing.sample_medium(
         nzcvm_settings,
         domain_parameters.crs,
-        np.append(rupture.longitude_deg, stations["longitude"]),
-        np.append(rupture.latitude_deg, stations["latitude"]),
-        rupture.depth_km.max(),
+        rupture,
+        stations["longitude"].to_numpy(),
+        stations["latitude"].to_numpy(),
     )
     # The Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
     stations["vref"] = [
-        medium.vs30(hf_simulation.Station(*site))
-        for site in stations[
-            ["longitude", "latitude", "kappa_s", "q_frequency_exponent"]
-        ].itertuples(index=False)
+        medium.columns[place].vs30
+        for place in zip(stations["longitude"], stations["latitude"])
     ]
     simulate = functools.partial(
         hf_simulation.simulate,
