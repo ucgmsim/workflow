@@ -1,8 +1,8 @@
 """Rays through NZCVM, for the high-frequency simulation.
 
 :class:`GridMedium` is an `hf_simulation.Medium`, so it can take the place of the 1-D
-`hf_simulation.Layers`. NZCVM takes about 0.1 s to answer a query however few its points,
-and gigabytes of memory, so :func:`sample_medium` reads it once, onto a grid small enough
+`hf_simulation.Layers`. NZCVM takes at least 10 ms to answer a query however few its
+points, and gigabytes of memory, so :func:`sample_medium` reads it once, onto a grid small enough
 to send to every worker, and the rays run through that.
 
 Depths are below the ground, as they are in the 1-D model, so the ground is flat here.
