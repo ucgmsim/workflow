@@ -11,13 +11,14 @@ from hypothesis import strategies as st
 
 import hf_simulation
 from source_modelling import sources
-from workflow import defaults, sites
+from workflow import defaults, ray_tracing, sites
 from workflow.bounding_box import BoundingBox
+from workflow.crs import DEFAULT_CRS
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     DomainParameters,
     HFConfig,
-    HFVelocityModel1D,
+    NZCVMSettings,
     RealisationMetadata,
     RuptureVelocity,
     Seeds,
@@ -280,32 +281,6 @@ def test_rupture_speed_scatter_is_fixed_by_the_generator(tmp_path: Path) -> None
     assert not np.isclose(first, scatter(0.1, 2)).any()
 
 
-def test_build_layers_truncates_the_model_at_the_moho() -> None:
-    """The first layer at the Moho speed becomes the half-space."""
-    velocity_model = HFVelocityModel1D(
-        model=pd.DataFrame(
-            {
-                "thickness": [1.0, 2.0, 3.0, 4.0],
-                "Vp": [3.0, 5.0, 6.0, 8.0],
-                "Vs": [1.5, 2.8, 3.5, 4.6],
-                "rho": [2.1, 2.5, 2.7, 3.3],
-                "Qp": [100.0, 200.0, 400.0, 500.0],
-                "Qs": [50.0, 100.0, 200.0, 250.0],
-            }
-        )
-    )
-    layers = hf_sim._build_layers(velocity_model)
-    np.testing.assert_array_equal(layers.thickness_km, [1.0, 2.0, 3.0, np.inf])
-    np.testing.assert_array_equal(layers.vs_km_s, [1.5, 2.8, 3.5, 4.6])
-    np.testing.assert_array_equal(layers.density_g_cm3, [2.1, 2.5, 2.7, 3.3])
-    np.testing.assert_array_equal(layers.qs, [50.0, 100.0, 200.0, 250.0])
-
-    velocity_model.vs_moho = 3.5
-    layers = hf_sim._build_layers(velocity_model)
-    np.testing.assert_array_equal(layers.thickness_km, [1.0, 2.0, np.inf])
-    np.testing.assert_array_equal(layers.qs, [50.0, 100.0, 200.0])
-
-
 HF_SEED = 7
 STATIONS = pd.DataFrame(
     {
@@ -319,7 +294,7 @@ STATIONS = pd.DataFrame(
 
 
 @pytest.fixture
-def event(tmp_path: Path) -> Path:
+def event(tmp_path: Path, nzcvm_settings: NZCVMSettings) -> Path:
     """A directory with the inputs `hf-sim` reads: two small planes and five stations.
 
     The record is 39.999 s at 0.01 s, which rounds to 4000 samples but truncates to 3999.
@@ -338,6 +313,7 @@ def event(tmp_path: Path) -> Path:
         RealisationMetadata(name="test", version="1", defaults_version=VERSION),
         SourceConfig({"crustal": point}),
         Seeds(1, 1, 1, 1, hf_seed=HF_SEED),
+        nzcvm_settings,
         HFConfig(
             source={
                 "stress_drop_bars": 50.0,
@@ -379,7 +355,9 @@ def _run_hf(event: Path, stations: pd.DataFrame = STATIONS) -> xr.Dataset:
     return xr.load_dataset(event / "realisation.hf")
 
 
-def test_hf_sim_writes_each_stations_own_simulation(event: Path) -> None:
+def test_hf_sim_writes_each_stations_own_simulation(
+    event: Path, nzcvm_settings: NZCVMSettings
+) -> None:
     """Each record is `simulate`'s for that station's site and seed, with the shared
     rupture and the realisation's constants, in the format bb-sim reads."""
     dataset = _run_hf(event)
@@ -406,20 +384,31 @@ def test_hf_sim_writes_each_stations_own_simulation(event: Path) -> None:
         "q_frequency_exponent",
     }
 
-    velocity_model = HFVelocityModel1D.read_from_defaults(VERSION)
-    np.testing.assert_allclose(dataset["vref"], velocity_model.vs30)
+    rupture = _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED)
+    medium = ray_tracing.sample_medium(
+        nzcvm_settings,
+        DEFAULT_CRS,
+        rupture,
+        STATIONS["longitude"].to_numpy(),
+        STATIONS["latitude"].to_numpy(),
+    )
     seeds = hf_simulation.station_seeds(HF_SEED, STATIONS.index.to_list())
     for (name, site), seed in zip(STATIONS.iterrows(), seeds):
         assert dataset["seed"].sel(station=name).item() == seed
+        station = hf_simulation.Station(
+            site["longitude"],
+            site["latitude"],
+            site["kappa_s"],
+            site["q_frequency_exponent"],
+        )
+        vref = dataset["vref"].sel(station=name).item()
+        assert vref == pytest.approx(
+            medium.columns[site["longitude"], site["latitude"]].vs30
+        )
         expected = hf_simulation.simulate(
-            _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED),
-            hf_sim._build_layers(velocity_model),
-            hf_simulation.Station(
-                site["longitude"],
-                site["latitude"],
-                site["kappa_s"],
-                site["q_frequency_exponent"],
-            ),
+            rupture,
+            medium,
+            station,
             hf_simulation.BOORE_THOMPSON_2015,
             duration_s=39.999,
             dt_s=0.01,

@@ -7,7 +7,7 @@ Generate stochastic high frequency ground acceleration data for a number of stat
 Inputs
 ------
 1. A site table of the stations to simulate (`stations.parquet`, see `workflow.sites`),
-2. A 1D velocity model,
+2. NZCVM's models and surfaces, as the realisation's `nzcvm` section names them,
 3. A stoch slip model (HDF5) from `generate-stoch`,
 4. A realisation with domain parameters, sources and metadata.
 
@@ -46,11 +46,11 @@ from tqdm.dask import TqdmCallback
 
 import hf_simulation
 from qcore import cli
-from workflow import log_utils, realisations, sites, utils
+from workflow import log_utils, ray_tracing, realisations, sites, utils
 from workflow.realisations import (
     DomainParameters,
     HFConfig,
-    HFVelocityModel1D,
+    NZCVMSettings,
     RealisationMetadata,
     RuptureVelocity,
     Seeds,
@@ -203,21 +203,6 @@ def _build_sources(
     return hf_simulation.concatenate([plane_sources(plane) for plane in planes])
 
 
-def _build_layers(velocity_model: HFVelocityModel1D) -> hf_simulation.Layers:
-    """Convert the realisation's 1D velocity model into the simulation's."""
-    model = velocity_model.model
-    # The half-space is the first layer at the Moho speed, or the last.
-    moho = np.flatnonzero(model["Vs"] >= velocity_model.vs_moho)
-    if len(moho):
-        model = model.iloc[: moho[0] + 1]
-    return hf_simulation.Layers(
-        thickness_km=model["thickness"].to_numpy(np.float64),
-        vs_km_s=model["Vs"].to_numpy(np.float64),
-        density_g_cm3=model["rho"].to_numpy(np.float64),
-        qs=model["Qs"].to_numpy(np.float64),
-    )
-
-
 def _simulate_chunk(
     station_chunk: xr.Dataset, time: np.ndarray, simulate: Callable[..., np.ndarray]
 ) -> xr.DataArray:
@@ -282,7 +267,7 @@ def run_hf(
     rupture_velocity = RuptureVelocity.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
-    velocity_model_1d = HFVelocityModel1D.read_from_realisation_or_defaults(
+    nzcvm_settings = NZCVMSettings.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
 
@@ -301,16 +286,29 @@ def run_hf(
     )
     config = _event_config(hf_config, sources)
     dt = config.dt
+    rupture = _build_sources(
+        stoch_ffp,
+        rupture_velocity.for_sources(sources),
+        config.source["rupture_velocity"]["sigma"],
+        # No station's stream: theirs come from hashes of this seed and their names.
+        np.random.default_rng(seeds.hf_seed),
+    )
+    medium = ray_tracing.sample_medium(
+        nzcvm_settings,
+        domain_parameters.crs,
+        rupture,
+        stations["longitude"].to_numpy(),
+        stations["latitude"].to_numpy(),
+    )
+    # The Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
+    stations["vref"] = [
+        medium.columns[place].vs30
+        for place in zip(stations["longitude"], stations["latitude"])
+    ]
     simulate = functools.partial(
         hf_simulation.simulate,
-        sources=_build_sources(
-            stoch_ffp,
-            rupture_velocity.for_sources(sources),
-            config.source["rupture_velocity"]["sigma"],
-            # No station's stream: theirs come from hashes of this seed and their names.
-            np.random.default_rng(seeds.hf_seed),
-        ),
-        medium=_build_layers(velocity_model_1d),
+        sources=rupture,
+        medium=medium,
         path_duration=PATH_DURATIONS[config.path["path_duration_model"]],
         duration_s=domain_parameters.duration,
         dt_s=dt,
@@ -362,10 +360,6 @@ def run_hf(
             template=template,
         ).rename("waveform")
 
-        # The Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
-        station_inputs["vref"] = xr.full_like(
-            station_inputs["latitude"], velocity_model_1d.vs30
-        )
         dataset = xr.merge(
             [
                 waveform,

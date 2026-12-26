@@ -19,7 +19,7 @@ dependencies = [
   "hf-simulation>=2026.12.2",
   "site-calculation>=2026.12.1",
   "source_modelling>=2026.12.3",
-  "nzcvm>=2026.12.4",
+  "nzcvm>=2026.12.6",
   "rupture-generator>=2026.12.2",
   "region-geo>=2026.12.2",
   # HACK: Required to stop ucgmsim-imdb throwing errors
