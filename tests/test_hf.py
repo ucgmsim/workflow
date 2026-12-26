@@ -388,9 +388,9 @@ def test_hf_sim_writes_each_stations_own_simulation(
     medium = ray_tracing.sample_medium(
         nzcvm_settings,
         DEFAULT_CRS,
-        np.append(rupture.longitude_deg, STATIONS["longitude"]),
-        np.append(rupture.latitude_deg, STATIONS["latitude"]),
-        rupture.depth_km.max(),
+        rupture,
+        STATIONS["longitude"].to_numpy(),
+        STATIONS["latitude"].to_numpy(),
     )
     seeds = hf_simulation.station_seeds(HF_SEED, STATIONS.index.to_list())
     for (name, site), seed in zip(STATIONS.iterrows(), seeds):
@@ -402,7 +402,9 @@ def test_hf_sim_writes_each_stations_own_simulation(
             site["q_frequency_exponent"],
         )
         vref = dataset["vref"].sel(station=name).item()
-        assert vref == pytest.approx(medium.vs30(station))
+        assert vref == pytest.approx(
+            medium.columns[site["longitude"], site["latitude"]].vs30
+        )
         expected = hf_simulation.simulate(
             rupture,
             medium,
