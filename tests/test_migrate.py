@@ -663,3 +663,21 @@ def test_a_malformed_sw4_command_is_reported(tmp_path: Path) -> None:
     path = write(tmp_path / "realisation.json", data)
     result = run_migrate(Answers(), path)
     assert any("sw4" in error for error in result.errors)
+
+
+@pytest.mark.parametrize("backup", ["~", "bak", ".bak"])
+def test_backup_of_a_file_without_an_extension(tmp_path: Path, backup: str) -> None:
+    """The backup suffix is appended to the whole file name, even when the
+    file has no extension."""
+    path = tmp_path / "realisation"
+    path.write_text("{}")
+    migrate._write_json(path, {"a": 1}, backup)
+    assert json.loads((tmp_path / f"realisation{backup}").read_text()) == {}
+    assert read(path) == {"a": 1}
+
+
+def test_backup_of_a_file_with_an_extension(tmp_path: Path) -> None:
+    path = tmp_path / "r.json"
+    path.write_text("{}")
+    migrate._write_json(path, {"a": 1}, "~")
+    assert json.loads((tmp_path / "r.json~").read_text()) == {}

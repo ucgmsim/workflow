@@ -734,7 +734,7 @@ def _migrate(
 def _write_json(path: Path, data: Any, backup: str | None) -> None:
     """Write JSON over a file in one step, optionally backing it up first."""
     if backup:
-        shutil.copy2(path, path.with_suffix(path.suffix + backup))
+        shutil.copy2(path, path.with_name(path.name + backup))
     # Write next to the original and rename, so an interrupted write
     # never leaves a truncated file behind.
     with tempfile.NamedTemporaryFile(
