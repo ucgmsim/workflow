@@ -18,6 +18,7 @@ from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     DomainParameters,
     HFConfig,
+    HFVelocityModel1D,
     NZCVMSettings,
     RealisationMetadata,
     RuptureVelocity,
@@ -281,6 +282,32 @@ def test_rupture_speed_scatter_is_fixed_by_the_generator(tmp_path: Path) -> None
     assert not np.isclose(first, scatter(0.1, 2)).any()
 
 
+def test_build_layers_truncates_the_model_at_the_moho() -> None:
+    """The first layer at the Moho speed becomes the half-space."""
+    velocity_model = HFVelocityModel1D(
+        model=pd.DataFrame(
+            {
+                "thickness": [1.0, 2.0, 3.0, 4.0],
+                "Vp": [3.0, 5.0, 6.0, 8.0],
+                "Vs": [1.5, 2.8, 3.5, 4.6],
+                "rho": [2.1, 2.5, 2.7, 3.3],
+                "Qp": [100.0, 200.0, 400.0, 500.0],
+                "Qs": [50.0, 100.0, 200.0, 250.0],
+            }
+        )
+    )
+    layers = hf_sim._build_layers(velocity_model)
+    np.testing.assert_array_equal(layers.thickness_km, [1.0, 2.0, 3.0, np.inf])
+    np.testing.assert_array_equal(layers.vs_km_s, [1.5, 2.8, 3.5, 4.6])
+    np.testing.assert_array_equal(layers.density_g_cm3, [2.1, 2.5, 2.7, 3.3])
+    np.testing.assert_array_equal(layers.qs, [50.0, 100.0, 200.0, 250.0])
+
+    velocity_model.vs_moho = 3.5
+    layers = hf_sim._build_layers(velocity_model)
+    np.testing.assert_array_equal(layers.thickness_km, [1.0, 2.0, np.inf])
+    np.testing.assert_array_equal(layers.qs, [50.0, 100.0, 200.0])
+
+
 HF_SEED = 7
 STATIONS = pd.DataFrame(
     {
@@ -344,23 +371,36 @@ def event(tmp_path: Path, nzcvm_settings: NZCVMSettings) -> Path:
     return tmp_path
 
 
-def _run_hf(event: Path, stations: pd.DataFrame = STATIONS) -> xr.Dataset:
+def _run_hf(
+    event: Path, stations: pd.DataFrame = STATIONS, *options: hf_sim.VelocityModel
+) -> xr.Dataset:
     sites.write_sites(stations, event / "stations.parquet")
     hf_sim.run_hf(
         event / "realisation.json",
         event / "stoch.h5",
         event / "stations.parquet",
         event / "realisation.hf",
+        *options,
     )
     return xr.load_dataset(event / "realisation.hf")
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param((), id="default"),
+        pytest.param((hf_sim.VelocityModel.NZCVM,), id="nzcvm"),
+    ],
+)
 def test_hf_sim_writes_each_stations_own_simulation(
-    event: Path, nzcvm_settings: NZCVMSettings
+    event: Path,
+    nzcvm_settings: NZCVMSettings,
+    options: tuple[hf_sim.VelocityModel, ...],
 ) -> None:
     """Each record is `simulate`'s for that station's site and seed, with the shared
-    rupture and the realisation's constants, in the format bb-sim reads."""
-    dataset = _run_hf(event)
+    rupture and the realisation's constants, in the format bb-sim reads. The default
+    velocity model is the 1D one."""
+    dataset = _run_hf(event, STATIONS, *options)
 
     assert dataset.attrs == {
         "start_sec": 0.0,
@@ -385,13 +425,20 @@ def test_hf_sim_writes_each_stations_own_simulation(
     }
 
     rupture = _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED)
-    medium = ray_tracing.sample_medium(
-        nzcvm_settings,
-        DEFAULT_CRS,
-        rupture,
-        STATIONS["longitude"].to_numpy(),
-        STATIONS["latitude"].to_numpy(),
-    )
+    if options:
+        medium = ray_tracing.sample_medium(
+            nzcvm_settings,
+            DEFAULT_CRS,
+            rupture,
+            STATIONS["longitude"].to_numpy(),
+            STATIONS["latitude"].to_numpy(),
+        )
+        vref = [column.vs30 for column in medium.columns.values()]
+    else:
+        velocity_model = HFVelocityModel1D.read_from_defaults(VERSION)
+        medium = hf_sim._build_layers(velocity_model)
+        vref = [velocity_model.vs30] * len(STATIONS)
+    np.testing.assert_allclose(dataset["vref"].sel(station=STATIONS.index), vref)
     seeds = hf_simulation.station_seeds(HF_SEED, STATIONS.index.to_list())
     for (name, site), seed in zip(STATIONS.iterrows(), seeds):
         assert dataset["seed"].sel(station=name).item() == seed
@@ -400,10 +447,6 @@ def test_hf_sim_writes_each_stations_own_simulation(
             site["latitude"],
             site["kappa_s"],
             site["q_frequency_exponent"],
-        )
-        vref = dataset["vref"].sel(station=name).item()
-        assert vref == pytest.approx(
-            medium.columns[site["longitude"], site["latitude"]].vs30
         )
         expected = hf_simulation.simulate(
             rupture,
@@ -421,16 +464,19 @@ def test_hf_sim_writes_each_stations_own_simulation(
         np.testing.assert_allclose(record, expected, atol=1e-5 * np.abs(expected).max())
 
 
+@pytest.mark.parametrize("velocity_model", hf_sim.VelocityModel)
 def test_hf_sim_does_not_depend_on_chunks_or_station_order(
-    event: Path, monkeypatch: pytest.MonkeyPatch
+    event: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    velocity_model: hf_sim.VelocityModel,
 ) -> None:
-    whole = _run_hf(event)
+    whole = _run_hf(event, STATIONS, velocity_model)
 
     monkeypatch.setattr(hf_sim, "TARGET_CHUNK_BYTES", 1)
     monkeypatch.setattr(hf_sim.utils, "get_available_cores", lambda: 1)
-    xr.testing.assert_identical(whole, _run_hf(event, STATIONS[::-1]))
+    xr.testing.assert_identical(whole, _run_hf(event, STATIONS[::-1], velocity_model))
 
-    some = _run_hf(event, STATIONS.iloc[[3, 1]])
+    some = _run_hf(event, STATIONS.iloc[[3, 1]], velocity_model)
     xr.testing.assert_identical(whole.sel(station=some["station"]), some)
 
 
