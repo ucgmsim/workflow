@@ -7,7 +7,8 @@ Generate stochastic high frequency ground acceleration data for a number of stat
 Inputs
 ------
 1. A site table of the stations to simulate (`stations.parquet`, see `workflow.sites`),
-2. NZCVM's models and surfaces, as the realisation's `nzcvm` section names them,
+2. A 1D velocity model or, with `--velocity-model nzcvm`, NZCVM's models and surfaces,
+   as the realisation's `nzcvm` section names them,
 3. A stoch slip model (HDF5) from `generate-stoch`,
 4. A realisation with domain parameters, sources and metadata.
 
@@ -33,6 +34,7 @@ import functools
 import multiprocessing
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -50,6 +52,7 @@ from workflow import log_utils, ray_tracing, realisations, sites, utils
 from workflow.realisations import (
     DomainParameters,
     HFConfig,
+    HFVelocityModel1D,
     NZCVMSettings,
     RealisationMetadata,
     RuptureVelocity,
@@ -69,6 +72,13 @@ PATH_DURATIONS = {
     12: hf_simulation.BOORE_THOMPSON_2015,
 }
 """The path duration each `path_duration_model` names."""
+
+
+class VelocityModel(StrEnum):
+    """Which velocity model the rays are traced through."""
+
+    ONE_D = "1d"
+    NZCVM = "nzcvm"
 
 
 def _event_config(hf_config: HFConfig, sources: Iterable[str]) -> HFConfig:
@@ -203,6 +213,21 @@ def _build_sources(
     return hf_simulation.concatenate([plane_sources(plane) for plane in planes])
 
 
+def _build_layers(velocity_model: HFVelocityModel1D) -> hf_simulation.Layers:
+    """Convert the realisation's 1D velocity model into the simulation's."""
+    model = velocity_model.model
+    # The half-space is the first layer at the Moho speed, or the last.
+    moho = np.flatnonzero(model["Vs"] >= velocity_model.vs_moho)
+    if len(moho):
+        model = model.iloc[: moho[0] + 1]
+    return hf_simulation.Layers(
+        thickness_km=model["thickness"].to_numpy(np.float64),
+        vs_km_s=model["Vs"].to_numpy(np.float64),
+        density_g_cm3=model["rho"].to_numpy(np.float64),
+        qs=model["Qs"].to_numpy(np.float64),
+    )
+
+
 def _simulate_chunk(
     station_chunk: xr.Dataset, time: np.ndarray, simulate: Callable[..., np.ndarray]
 ) -> xr.DataArray:
@@ -244,6 +269,9 @@ def run_hf(
     stoch_ffp: Annotated[Path, typer.Argument(exists=True)],
     sites_ffp: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     out_file: Annotated[Path, typer.Argument()],
+    velocity_model: Annotated[
+        VelocityModel, typer.Option("--velocity-model")
+    ] = VelocityModel.ONE_D,
 ) -> None:
     """Run the HF simulation and write the HF output file.
 
@@ -257,6 +285,10 @@ def run_hf(
         Path to the site table of the stations to simulate (see `workflow.sites`).
     out_file : Path
         Filepath where the HF output will be saved.
+    velocity_model : VelocityModel
+        Which velocity model to trace the rays through: the realisation's 1D model (the
+        default) or NZCVM. The HF constants are calibrated with the 1D model, and NZCVM
+        attenuates distant stations too little with them.
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     seeds = Seeds.read_from_realisation_or_random(realisation_ffp)
@@ -265,9 +297,6 @@ def run_hf(
         realisation_ffp, metadata.defaults_version
     )
     rupture_velocity = RuptureVelocity.read_from_realisation_or_defaults(
-        realisation_ffp, metadata.defaults_version
-    )
-    nzcvm_settings = NZCVMSettings.read_from_realisation_or_defaults(
         realisation_ffp, metadata.defaults_version
     )
 
@@ -293,18 +322,28 @@ def run_hf(
         # No station's stream: theirs come from hashes of this seed and their names.
         np.random.default_rng(seeds.hf_seed),
     )
-    medium = ray_tracing.sample_medium(
-        nzcvm_settings,
-        domain_parameters.crs,
-        rupture,
-        stations["longitude"].to_numpy(),
-        stations["latitude"].to_numpy(),
-    )
-    # The Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
-    stations["vref"] = [
-        medium.columns[place].vs30
-        for place in zip(stations["longitude"], stations["latitude"])
-    ]
+    # `vref` is the Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
+    medium: hf_simulation.Medium
+    if velocity_model is VelocityModel.NZCVM:
+        medium = ray_tracing.sample_medium(
+            NZCVMSettings.read_from_realisation_or_defaults(
+                realisation_ffp, metadata.defaults_version
+            ),
+            domain_parameters.crs,
+            rupture,
+            stations["longitude"].to_numpy(),
+            stations["latitude"].to_numpy(),
+        )
+        stations["vref"] = [
+            medium.columns[place].vs30
+            for place in zip(stations["longitude"], stations["latitude"])
+        ]
+    else:
+        velocity_model_1d = HFVelocityModel1D.read_from_realisation_or_defaults(
+            realisation_ffp, metadata.defaults_version
+        )
+        medium = _build_layers(velocity_model_1d)
+        stations["vref"] = velocity_model_1d.vs30
     simulate = functools.partial(
         hf_simulation.simulate,
         sources=rupture,
