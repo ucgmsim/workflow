@@ -417,3 +417,70 @@ def test_generate_point_source_srf_reraises_on_generic_slip2srf_failure(
         pytest.raises(subprocess.CalledProcessError),
     ):
         realisation_to_srf.generate_point_source_srf(name, params, environment)
+
+
+def test_generate_fault_srf_nstk_ndip_match_gsf_for_short_plane(
+    tmp_path: Path, srf_config: SRFConfig, rupture_velocity: RuptureVelocity
+) -> None:
+    """Regression test for #349.
+
+    ``source_to_gsf_dataframe`` gives every plane at least one patch, but
+    ``nstk`` used to round a plane shorter than ``resolution / 2`` down to
+    zero patches, so genslip was told fewer points than the GSF holds.
+    """
+    name = "fault"
+    long_plane = Plane(
+        np.array(
+            [
+                [1578000.0, 5180000.0, 0.0],
+                [1579000.0, 5180000.0, 0.0],
+                [1579000.0, 5180000.0, 5000.0],
+                [1578000.0, 5180000.0, 5000.0],
+            ]
+        )
+    )
+    short_plane = Plane(
+        np.array(
+            [
+                [1579000.0, 5180000.0, 0.0],
+                [1579040.0, 5180000.0, 0.0],
+                [1579040.0, 5180000.0, 5000.0],
+                [1579000.0, 5180000.0, 5000.0],
+            ]
+        )
+    )
+    fault = Fault(planes=[long_plane, short_plane])
+    assert short_plane.length < srf_config.resolution / 2
+
+    params = realisation_to_srf.SRFRealisationContext(
+        source_config=SourceConfig({name: fault}),
+        rupture_propagation_config=RupturePropagationConfig(
+            rupture_causality_tree={name: None},
+            jump_points={},
+            hypocentre=np.array([0.5, 0.0]),
+        ),
+        magnitudes=Magnitudes({name: BoldM(7.0)}),
+        rakes=Rakes({name: 180.0}),
+        velocity_model_1d=VelocityModel1D(pd.DataFrame({"thickness": [1.0, 2.0]})),
+        srf_config=srf_config,
+        rupture_velocity=rupture_velocity,
+    )
+    environment = _environment(tmp_path)
+    environment.srf_directory.mkdir()
+    environment.gsf_directory.mkdir()
+
+    with patch.object(realisation_to_srf.subprocess, "run") as mock_run:
+        realisation_to_srf.generate_fault_srf(name, params, environment)
+
+    cmd = mock_run.call_args.args[0]
+    args = dict(arg.split("=", 1) for arg in cmd[1:] if "=" in arg)
+    nstk = int(args["nstk"])
+    ndip = int(args["ndip"])
+
+    point_count = next(
+        int(line)
+        for line in Path(args["infile"]).read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    )
+
+    assert nstk * ndip == point_count

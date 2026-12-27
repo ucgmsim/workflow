@@ -534,10 +534,10 @@ def generate_fault_srf(
     resolution = params.srf_config.resolution
 
     if isinstance(fault, Fault):
-        nx = sum(round(plane.length / resolution) for plane in fault.planes)
+        nx = sum(max(1, round(plane.length / resolution)) for plane in fault.planes)
     else:
-        nx = round(fault.length / resolution)
-    ny = round(fault.width / resolution)
+        nx = max(1, round(fault.length / resolution))
+    ny = max(1, round(fault.width / resolution))
 
     gsf_file_path = generate_fault_gsf(
         name,
