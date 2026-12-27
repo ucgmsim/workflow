@@ -195,7 +195,8 @@ def _build_slip_model(
     Raises
     ------
     ValueError
-        If a plane names no source and the sources' rupture velocities differ.
+        If a plane names no source and the sources' rupture velocities differ, or if a
+        plane has no `moment` grid (a stoch file from before generate-stoch wrote one).
     """
     dx, dy, planes = read_stoch(stoch_ffp)
 
@@ -207,6 +208,14 @@ def _build_slip_model(
     def grid(plane: xr.Dataset, name: str) -> np.ndarray:
         # (down-dip, along-strike), which is how the simulation takes them.
         return plane[name].transpose("dip", "strike").values.astype(np.float32)
+
+    def moment(plane: xr.Dataset) -> np.ndarray:
+        if "moment" not in plane:
+            raise ValueError(
+                "The stoch file has no subfault moments, which the HF simulation takes "
+                "in place of slip: regenerate it with generate-stoch."
+            )
+        return grid(plane, "moment")
 
     return SlipModel(
         [
@@ -221,7 +230,7 @@ def _build_slip_model(
                 subfault_width_km=dy,
                 hypocentre_along_strike_km=plane.attrs["shypo"],
                 hypocentre_down_dip_km=plane.attrs["dhypo"],
-                slip=grid(plane, "slip"),
+                moment_n_m=moment(plane),
                 rise_time_s=grid(plane, "rise_time"),
                 rupture_time_s=grid(plane, "rupture_time"),
                 stress_drop_bars=grid(plane, "stress_drop"),

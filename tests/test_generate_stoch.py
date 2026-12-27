@@ -16,6 +16,7 @@ from workflow.scripts.generate_stoch import (
     _box_average_matrix,
     app,
     convert_srf_to_stoch,
+    srf_rigidity_pa,
     stoch_resolution,
 )
 from workflow.scripts.hf_sim import read_stoch
@@ -29,17 +30,25 @@ DT = 0.1
 
 STRESS_DROP = 50.0
 
+RIGIDITY_PA = 3.3e10
+
 
 def convert(
     srf_file: SrfFile,
     dx: float,
     dy: float,
     stress_drop_bars: float | dict = STRESS_DROP,
+    rigidity_pa: np.ndarray | None = None,
 ) -> xr.DataTree:
     """Convert an SRF whose planes share one stress parameter."""
     return convert_srf_to_stoch(
         srf_file.header,
         srf_file.points,
+        (
+            np.full(len(srf_file.points), RIGIDITY_PA)
+            if rigidity_pa is None
+            else rigidity_pa
+        ),
         dx,
         dy,
         [stress_drop_bars] * len(srf_file.header),
@@ -267,6 +276,73 @@ def test_convert_srf_to_stoch_preserves_moment(
     assert_moment_preserved(synthetic_srf, convert(synthetic_srf, dx, dy))
 
 
+def seismic_moment(srf_file: SrfFile, i: int, rigidity_pa: np.ndarray) -> float:
+    """Seismic moment (N m) of plane `i` of an SRF, from each point's rigidity."""
+    plane = srf_file.header.iloc[i]
+    patch_area_m2 = (
+        (plane["len"] / plane["nstk"]) * (plane["wid"] / plane["ndip"]) * 1e6
+    )
+    offset = int((srf_file.header["nstk"] * srf_file.header["ndip"]).iloc[:i].sum())
+    segment = srf_file.segments[i]
+    mu = rigidity_pa[offset : offset + len(segment)]
+    return float((segment["slip"].to_numpy() / 100.0 * mu).sum() * patch_area_m2)
+
+
+@pytest.mark.parametrize(("dx", "dy"), STOCH_RESOLUTIONS)
+def test_convert_srf_to_stoch_preserves_seismic_moment(
+    synthetic_srf: SrfFile, dx: float, dy: float
+) -> None:
+    """Each plane's subfault moments sum to the SRF's, under each point's rigidity."""
+    rigidity_pa = np.random.default_rng(3).uniform(
+        1e10, 4e10, len(synthetic_srf.points)
+    )
+    stoch = convert(synthetic_srf, dx, dy, rigidity_pa=rigidity_pa)
+    for i, plane in enumerate(planes(stoch)):
+        assert plane.moment.dtype == np.float32
+        assert plane.moment.attrs["units"] == "N m"
+        assert float(plane.moment.values.astype(np.float64).sum()) == pytest.approx(
+            seismic_moment(synthetic_srf, i, rigidity_pa), rel=1e-5
+        )
+
+
+def test_convert_srf_to_stoch_uniform_moment_is_slip_times_rigidity_and_area(
+    synthetic_srf: SrfFile,
+) -> None:
+    """Uniform slip and rigidity give each fully covered subfault slip x mu x area."""
+    synthetic_srf.points["slip"] = 42.0
+    plane = planes(convert(synthetic_srf, 0.5, 0.5))[0]
+    # The first plane divides evenly into 0.5km cells.
+    assert plane.moment.values == pytest.approx(0.42 * RIGIDITY_PA * 0.5e3 * 0.5e3)
+
+
+def test_convert_srf_to_stoch_wants_a_rigidity_per_point(
+    synthetic_srf: SrfFile,
+) -> None:
+    with pytest.raises(ValueError, match="rigidity for each"):
+        convert(synthetic_srf, 1.0, 1.0, rigidity_pa=np.ones(3))
+
+
+def test_srf_rigidity_comes_from_a_version_2_srfs_own_columns(
+    realisation_ffp: Path, synthetic_srf: SrfFile
+) -> None:
+    points = synthetic_srf.points.assign(vs=3.5e5, den=2.7)
+    np.testing.assert_allclose(
+        srf_rigidity_pa(points, realisation_ffp), 3.5e3**2 * 2.7e3
+    )
+
+
+def test_srf_rigidity_of_a_version_1_srf_is_the_1d_model_at_its_depth(
+    realisation_ffp: Path, synthetic_srf: SrfFile
+) -> None:
+    model = realisations.VelocityModel1D.read_from_realisation_or_defaults(
+        realisation_ffp, defaults.DefaultsVersion.v24_2_2_1
+    ).model
+    points = pd.DataFrame({"dep": [1e-3, 1e3]})
+    mu = srf_rigidity_pa(points, realisation_ffp)
+    expected = model["Vs"].to_numpy() ** 2 * model["rho"].to_numpy() * 1e9
+    np.testing.assert_allclose(mu, expected[[0, -1]])
+
+
 def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
     synthetic_srf: SrfFile,
 ) -> None:
@@ -293,6 +369,7 @@ def test_convert_srf_to_stoch_gives_each_plane_its_source(
     stoch_file = convert_srf_to_stoch(
         synthetic_srf.header,
         synthetic_srf.points,
+        np.full(len(synthetic_srf.points), RIGIDITY_PA),
         0.5,
         0.5,
         [profile, 50.0],
@@ -653,6 +730,7 @@ def test_generate_stoch_smoke(
         assert plane.attrs["dip"] == pytest.approx(header["dip"])
         assert plane.attrs["strike"] == pytest.approx(header["stk"] % 360)
         assert (plane.slip.values >= 0).all()
+        assert (plane.moment.values >= 0).all()
         assert (plane.rise_time.values > 0).all()
         # The realisation's single stress parameter fills every subfault.
         assert (plane.stress_drop.values == stress_drop).all()
