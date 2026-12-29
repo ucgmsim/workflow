@@ -54,7 +54,7 @@ def planes(stoch: xr.DataTree) -> list[xr.Dataset]:
 
 @pytest.fixture
 def synthetic_srf() -> SrfFile:
-    """Build a small synthetic (version 1.0) SRF with random slip."""
+    """Build a small synthetic (version 2.0) SRF with random slip and rock."""
     seed = 1
     rng = np.random.default_rng(seed)
     header = pd.DataFrame(
@@ -93,6 +93,8 @@ def synthetic_srf() -> SrfFile:
             "rake": rng.uniform(0, 360, n_points),
             "slip": rng.uniform(0, 100, n_points),
             "rise": nt * DT,
+            "vs": rng.uniform(2e5, 4e5, n_points),  # cm/s
+            "den": rng.uniform(2.2, 2.9, n_points),  # g/cm^3
         }
     )
     # Slip velocity time series: nt samples per point, integrating to the
@@ -103,7 +105,7 @@ def synthetic_srf() -> SrfFile:
     slipt1 = sp.csr_array(
         (data, indices, indptr), shape=(n_points, int(nt.max())), dtype=np.float32
     )
-    return SrfFile("1.0", header, points, slipt1)
+    return SrfFile("2.0", header, points, slipt1)
 
 
 @pytest.fixture
@@ -265,6 +267,54 @@ def test_convert_srf_to_stoch_preserves_moment(
     the sum of slip x area to be unchanged.
     """
     assert_moment_preserved(synthetic_srf, convert(synthetic_srf, dx, dy))
+
+
+def seismic_moment(srf_file: SrfFile, i: int) -> float:
+    """Seismic moment (N m) of plane `i` of an SRF, from each point's own rock."""
+    plane = srf_file.header.iloc[i]
+    patch_area_m2 = (
+        (plane["len"] / plane["nstk"]) * (plane["wid"] / plane["ndip"]) * 1e6
+    )
+    segment = srf_file.segments[i]
+    rigidity = segment["den"] * 1e3 * (segment["vs"] / 100.0) ** 2
+    return float((rigidity * segment["slip"] / 100.0).sum() * patch_area_m2)
+
+
+@pytest.mark.parametrize(("dx", "dy"), STOCH_RESOLUTIONS)
+def test_convert_srf_to_stoch_preserves_seismic_moment(
+    synthetic_srf: SrfFile, dx: float, dy: float
+) -> None:
+    """Each plane's subfault moments sum to its seismic moment in the SRF."""
+    stoch = convert(synthetic_srf, dx, dy)
+    for i, plane in enumerate(planes(stoch)):
+        assert plane.moment.dtype == np.float32
+        assert plane.moment.attrs["units"] == "N m"
+        assert float(plane.moment.values.astype(np.float64).sum()) == pytest.approx(
+            seismic_moment(synthetic_srf, i), rel=1e-5
+        )
+
+
+def test_convert_srf_to_stoch_moment_is_rigidity_times_slip_and_area(
+    synthetic_srf: SrfFile,
+) -> None:
+    """In uniform rock a subfault's moment is rigidity x its slip x its area."""
+    dx, dy = 0.7, 1.3
+    synthetic_srf.points["vs"] = 3.5e5
+    synthetic_srf.points["den"] = 2.7
+    rigidity = 2.7e3 * 3.5e3**2
+    for plane in planes(convert(synthetic_srf, dx, dy)):
+        assert plane.moment.values == pytest.approx(
+            rigidity * plane.slip.values / 100.0 * dx * dy * 1e6, rel=1e-5
+        )
+
+
+def test_convert_srf_to_stoch_refuses_a_rupture_without_rock(
+    synthetic_srf: SrfFile,
+) -> None:
+    """A version 1.0 SRF records no rigidity, so its moment is unknown."""
+    synthetic_srf.points = synthetic_srf.points.drop(columns=["vs", "den"])
+    with pytest.raises(ValueError, match="rigidity"):
+        convert(synthetic_srf, 1.0, 1.0)
 
 
 def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
@@ -658,6 +708,9 @@ def test_generate_stoch_smoke(
         assert (plane.stress_drop.values == stress_drop).all()
         # An SRF does not say which source a plane is.
         assert "source" not in plane.attrs
+        assert plane.moment.values.sum() == pytest.approx(
+            seismic_moment(srf_file, i), rel=1e-5
+        )
     # The written file stores the slip model at full precision, so the moment
     # survives the round trip.
     assert_moment_preserved(srf_file, xr.open_datatree(stoch_ffp, engine="h5netcdf"))
