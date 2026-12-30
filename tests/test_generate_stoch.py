@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from source_modelling import sources, srf
 from source_modelling.srf import SrfFile
 from workflow import defaults, realisations
+from workflow.scripts.check_srf import velocity_model_rigidity
 from workflow.scripts.generate_stoch import (
     _box_average_matrix,
     app,
@@ -29,6 +30,14 @@ DT = 0.1
 
 STRESS_DROP = 50.0
 
+RIGIDITY = 3.0e11
+"""A uniform rigidity (dyne/cm^2) for the synthetic SRF's moments."""
+
+
+def with_moment(points: pd.DataFrame) -> pd.DataFrame:
+    """The points with each one's moment (N m) at a uniform rigidity."""
+    return points.assign(moment=points["slip"] * points["area"] * RIGIDITY * 1e-7)
+
 
 def convert(
     srf_file: SrfFile,
@@ -39,7 +48,7 @@ def convert(
     """Convert an SRF whose planes share one stress parameter."""
     return convert_srf_to_stoch(
         srf_file.header,
-        srf_file.points,
+        with_moment(srf_file.points),
         dx,
         dy,
         [stress_drop_bars] * len(srf_file.header),
@@ -138,12 +147,16 @@ def fine_moment(srf_file: SrfFile, i: int) -> float:
 def assert_moment_preserved(
     srf_file: SrfFile, stoch: xr.DataTree, rel: float = 1e-5
 ) -> None:
-    """Each stoch plane has the same slip x area as its SRF plane."""
+    """Each stoch plane has the same slip x area, and moment, as its SRF plane."""
     cell_area = stoch.attrs["dx"] * stoch.attrs["dy"]
     assert len(planes(stoch)) == len(srf_file.header)
     for i, plane in enumerate(planes(stoch)):
         coarse_moment = float(plane.slip.values.sum()) * cell_area
         assert coarse_moment == pytest.approx(fine_moment(srf_file, i), rel=rel)
+        segment = with_moment(srf_file.segments[i])
+        assert float(plane.moment.values.astype(np.float64).sum()) == pytest.approx(
+            float(segment["moment"].sum()), rel=rel
+        )
 
 
 # --- _box_average_matrix -----------------------------------------------------
@@ -292,7 +305,7 @@ def test_convert_srf_to_stoch_gives_each_plane_its_source(
     profile = {"depth_km": [0.0, 10.0], "values": [10.0, 110.0]}
     stoch_file = convert_srf_to_stoch(
         synthetic_srf.header,
-        synthetic_srf.points,
+        with_moment(synthetic_srf.points),
         0.5,
         0.5,
         [profile, 50.0],
@@ -658,9 +671,61 @@ def test_generate_stoch_smoke(
         assert (plane.stress_drop.values == stress_drop).all()
         # An SRF does not say which source a plane is.
         assert "source" not in plane.attrs
-    # The written file stores the slip model at full precision, so the moment
+    # The written file stores the slip model at full precision, so the slip x area
     # survives the round trip.
-    assert_moment_preserved(srf_file, xr.open_datatree(stoch_ffp, engine="h5netcdf"))
+    stoch = xr.open_datatree(stoch_ffp, engine="h5netcdf")
+    cell_area = stoch_dx * stoch_dy
+    for i, plane in enumerate(planes(stoch)):
+        assert float(plane.slip.values.sum()) * cell_area == pytest.approx(
+            fine_moment(srf_file, i), rel=1e-5
+        )
+    # A version 1.0 SRF has no rigidity, so the moment is the 1D velocity model's,
+    # the one genslip draws slip with.
+    points = srf_file.points
+    expected = (
+        points["slip"]
+        * points["area"]
+        * velocity_model_rigidity(realisation_ffp, points["dep"].to_numpy())
+        * 1e-7
+    ).sum()
+    total = sum(float(p.moment.values.astype(np.float64).sum()) for p in stoch_planes)
+    assert total == pytest.approx(expected, rel=1e-5)
+
+
+def test_generate_stoch_takes_a_version_2_srfs_own_rigidity(
+    tmp_path: Path, realisation_ffp: Path, synthetic_srf: SrfFile
+) -> None:
+    """A version 2.0 SRF records its rigidity, and the moment comes from that."""
+    rng = np.random.default_rng(2)
+    n_points = len(synthetic_srf.points)
+    synthetic_srf.points.insert(8, "vs", rng.uniform(2e5, 4e5, n_points))
+    synthetic_srf.points.insert(9, "den", rng.uniform(2.0, 3.0, n_points))
+    synthetic_srf.version = "2.0"
+    srf_ffp = tmp_path / "realisation.srf"
+    stoch_ffp = tmp_path / "stoch.h5"
+    srf.write_srf(srf_ffp, synthetic_srf)
+
+    result = CliRunner().invoke(
+        app, [str(realisation_ffp), str(srf_ffp), str(stoch_ffp)]
+    )
+    assert result.exit_code == 0, result.output
+
+    points = srf.read_srf(srf_ffp).points
+    mu = points["vs"].astype(np.float64) ** 2 * points["den"]
+    expected = (points["slip"] * points["area"] * mu * 1e-7).sum()
+    total = sum(
+        float(plane.moment.values.astype(np.float64).sum())
+        for plane in read_stoch(stoch_ffp)[2]
+    )
+    assert total == pytest.approx(expected, rel=1e-5)
+    # And not the 1D velocity model's.
+    one_d = (
+        points["slip"]
+        * points["area"]
+        * velocity_model_rigidity(realisation_ffp, points["dep"].to_numpy())
+        * 1e-7
+    ).sum()
+    assert total != pytest.approx(one_d, rel=1e-2)
 
 
 INTERFACE_HF = {"source": {"stress_drop_bars": {"depth_km": [0.0], "values": [85.0]}}}
