@@ -19,8 +19,11 @@ An HDF5 file, written by xarray as a `DataTree`, holding the down-sampled ruptur
 group carries the subfault size shared by every plane (`dx` and `dy`, km) and has one child
 group per plane, `plane_0`, `plane_1`, ..., in SRF order. Each plane group has the plane
 geometry as attributes (`longitude`, `latitude`, `strike`, `dip`, `rake`, `dtop`, `shypo`,
-`dhypo`), from a fields file the `source` it belongs to, and four `(dip, strike)` grids:
-`slip` (cm), `rise_time` (s), `rupture_time` (s) and `stress_drop` (bars). The `strike`
+`dhypo`), from a fields file the `source` it belongs to, and five `(dip, strike)` grids:
+`slip` (cm), `moment` (N m), `rise_time` (s), `rupture_time` (s) and `stress_drop` (bars).
+The moment is each subfault's seismic moment from the rigidity the rupture was generated
+with: a fields file's shear speed and density, a version 2.0 SRF's `vs` and `den`, or, for
+a version 1.0 SRF, which has neither, the realisation's 1D velocity model. The `strike`
 coordinate is the centre of each subfault along strike from the top-centre of the plane,
 and `dip` the centre down dip from its top edge (km). Read it with `xarray.open_datatree`.
 
@@ -58,6 +61,7 @@ from workflow.realisations import (
     RealisationMetadata,
     SourceConfig,
     StochConfig,
+    VelocityModel1D,
 )
 
 app = typer.Typer()
@@ -197,6 +201,7 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> float:
 def convert_srf_to_stoch(
     header: pd.DataFrame,
     points: pd.DataFrame,
+    rigidity_pa: np.ndarray,
     dx: float,
     dy: float,
     stress_drop_bars: Sequence[float | Mapping[str, Any]],
@@ -211,6 +216,9 @@ def convert_srf_to_stoch(
     points : pd.DataFrame
         The points in SRF order, with at least `SrfFile.points`' `slip`, `rake`,
         `rise` and `tinit`.
+    rigidity_pa : np.ndarray
+        The rigidity (shear modulus) the rupture was generated with at each point, in SRF
+        order (Pa). Each subfault's moment is its slip times this times its area.
     dx : float
         The desired strike-resolution for the output slip model.
     dy : float
@@ -229,10 +237,19 @@ def convert_srf_to_stoch(
         describes.
     """
     planes = {}
+    rigidity_pa = np.asarray(rigidity_pa, dtype=np.float64)
+    if rigidity_pa.shape != (len(points),):
+        raise ValueError(
+            f"Expected a rigidity for each of the {len(points)} points, "
+            f"got shape {rigidity_pa.shape}"
+        )
+    start = 0
     for i, (segment, stress_drop_profile) in enumerate(
         zip(srf.Segments(header, points), stress_drop_bars, strict=True)
     ):
         nstk, ndip = int(header["nstk"].iloc[i]), int(header["ndip"].iloc[i])
+        mu = rigidity_pa[start : start + nstk * ndip].reshape(ndip, nstk)
+        start += nstk * ndip
 
         slip, rake, rise, tinit = (
             segment[column].to_numpy(dtype=np.float32).reshape(ndip, nstk)
@@ -260,6 +277,11 @@ def convert_srf_to_stoch(
         # partially covered (nx and ny round up), so only cells without slip
         # fall back to srf2stoch's nominal rise time.
         slip_grid = wy @ slip @ wx.T
+        # Moment per unit area (slip cm -> m, times Pa) is spread over the cell like
+        # slip, so times the cell's area (km^2 -> m^2) it is the cell's moment in N m.
+        moment_grid = (wy @ (slip.astype(np.float64) / 100.0 * mu) @ wx.T) * (
+            dx * dy * 1e6
+        )
         trup_grid = _weighted_box_mean(tinit, np.ones_like(tinit), wy, wx)
         rise_grid = _weighted_box_mean(rise, slip, wy, wx, empty=1e-5)
 
@@ -281,6 +303,7 @@ def convert_srf_to_stoch(
         planes[f"plane_{i}"] = xr.Dataset(
             {
                 "slip": (dims, slip_grid, {"units": "cm"}),
+                "moment": (dims, moment_grid.astype(np.float32), {"units": "N m"}),
                 "rise_time": (dims, rise_grid, {"units": "s"}),
                 "rupture_time": (dims, trup_grid, {"units": "s"}),
                 "stress_drop": (
@@ -313,6 +336,46 @@ def convert_srf_to_stoch(
     return xr.DataTree.from_dict(
         {"/": xr.Dataset(attrs={"dx": dx, "dy": dy}), **planes}
     )
+
+
+def srf_rigidity_pa(points: pd.DataFrame, realisation_ffp: Path) -> np.ndarray:
+    """Return the rigidity an SRF's moment was computed with at each point (Pa).
+
+    A version 2.0 SRF records the shear-wave speed (`vs`, cm/s) and density (`den`,
+    g/cm^3) at each point. A version 1.0 SRF does not, so its rigidity falls back to the
+    realisation's 1D velocity model at each point's depth, as `check-srf` does.
+
+    Parameters
+    ----------
+    points : pd.DataFrame
+        The SRF points, with a `dep` column (km) and, for a version 2.0 SRF, `vs` and
+        `den` columns.
+    realisation_ffp : Path
+        The realisation for the SRF.
+
+    Returns
+    -------
+    np.ndarray
+        The rigidity at each point, in SRF order (Pa).
+    """
+    if {"vs", "den"} <= set(points.columns):
+        vs = points["vs"].to_numpy(np.float64)
+        density = points["den"].to_numpy(np.float64)
+        if ((vs > 0) & (density > 0)).all():
+            # (cm/s -> m/s)^2 is 1e-4 and g/cm^3 -> kg/m^3 is 1e3.
+            return vs**2 * density * 0.1
+
+    metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
+    model = VelocityModel1D.read_from_realisation_or_defaults(
+        realisation_ffp, metadata.defaults_version
+    ).model
+    # (km/s -> m/s)^2 is 1e6 and g/cm^3 -> kg/m^3 is 1e3.
+    mu = model["Vs"].to_numpy(np.float64) ** 2 * model["rho"].to_numpy(np.float64) * 1e9
+    depth = model["thickness"].cumsum().to_numpy()
+    indices = np.minimum(
+        len(depth) - 1, np.searchsorted(depth, points["dep"].to_numpy())
+    )
+    return mu[indices]
 
 
 _CELL_TOLERANCE = 1e-9
@@ -458,6 +521,12 @@ def generate_stoch(
                 "tinit": rupture.onset_s,
             }
         )
+        # (km/s -> m/s)^2 is 1e6 and g/cm^3 -> kg/m^3 is 1e3.
+        rigidity_pa = (
+            np.asarray(rupture.shear_speed_km_s, np.float64) ** 2
+            * np.asarray(rupture.density_g_cm3, np.float64)
+            * 1e9
+        )
         # Each segment is a source, and its planes are in the points' order.
         sources = [
             name
@@ -469,6 +538,7 @@ def generate_stoch(
         # An SRF does not say which source a plane is, so it could be any of them.
         srf_file = srf.read_srf(rupture_ffp)
         header, points, sources = srf_file.header, srf_file.points, None
+        rigidity_pa = srf_rigidity_pa(points, realisation_ffp)
         stress_drop = realisations.agreed(hf).source["stress_drop_bars"]
         stress_drop_bars = [stress_drop] * len(header)
     lengths = header["len"].to_numpy(dtype=np.float64)
@@ -489,7 +559,9 @@ def generate_stoch(
         stoch_config.stoch_min_dy,
         stoch_config.stoch_max_dy,
     )
-    stoch = convert_srf_to_stoch(header, points, dx, dy, stress_drop_bars, sources)
+    stoch = convert_srf_to_stoch(
+        header, points, rigidity_pa, dx, dy, stress_drop_bars, sources
+    )
     stoch.to_netcdf(stoch_ffp, engine="h5netcdf")
 
     realisations.append_log_entry(realisation_ffp)
