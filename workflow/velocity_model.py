@@ -128,8 +128,8 @@ def column_query(
 ) -> ColumnQuery:
     """Build the realisation's layer pipeline once, to read down columns.
 
-    It gives what :func:`point_query` gives with `below_ground`, for a fifth of the CPU
-    time with 95 depths in each column: NZCVM finds the ground and the distance to the
+    It gives what :func:`point_query` gives with `below_ground`, for a seventh of the CPU
+    time with 155 depths in each column: NZCVM finds the ground and the distance to the
     coast once for a column, and not again for each of its points. Where NZCVM steps at one
     of the depths, the two can round to different sides of the step.
 

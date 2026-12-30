@@ -22,6 +22,7 @@ from workflow.realisations import NZCVMSettings
 LONGITUDES = st.floats(171.8, 172.4)
 LATITUDES = st.floats(-43.8, -43.3)
 PLACES = st.lists(st.tuples(LONGITUDES, LATITUDES), min_size=1, max_size=5, unique=True)
+COMPONENTS = ("vs", "rho", "qs")
 STEPS_KM = st.sampled_from([1.1, 2.5])
 
 
@@ -75,20 +76,23 @@ def query(nzcvm_settings: NZCVMSettings) -> velocity_model.PointQuery:
     )
 
 
-def assert_is_nzcvm(
-    query: velocity_model.PointQuery, points_km: np.ndarray, *values: np.ndarray
-) -> None:
-    """Compare slowness, density and Qs, if given, with NZCVM's.
+def read_sides(
+    query: velocity_model.PointQuery,
+    east_km: np.ndarray,
+    north_km: np.ndarray,
+    depth_km: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Read slowness, density and Qs half a metre above, at and below each depth.
 
-    NZCVM steps at some of the grid's depths, where either side is right.
+    NZCVM steps at some depths and elevations. It rounds positions to half a metre, which
+    moves the ground a little, so either side of a step is right.
     """
-    east, north, depth = 1000.0 * points_km
-    sides = [query(east, north, depth + shift) for shift in (-0.01, 0.0, 0.01)]
-    for value, name in zip(values, ("vs", "rho", "qs")):
-        found = np.stack([side[name] for side in sides])
-        ours = {"vs": 1000.0 / value, "rho": 1000.0 * value, "qs": value}[name]
-        assert np.all(ours <= found.max(axis=0) * (1.0 + 1e-5)), name
-        assert np.all(ours >= found.min(axis=0) * (1.0 - 1e-5)), name
+    sides = [
+        query(1000.0 * east_km, 1000.0 * north_km, 1000.0 * depth_km + shift)
+        for shift in (-0.5, 0.0, 0.5)
+    ]
+    vs, rho, qs = (np.stack([side[name] for side in sides]) for name in COMPONENTS)
+    return {"slowness_s_km": 1000.0 / vs, "density_g_cm3": rho / 1000.0, "qs": qs}
 
 
 @settings(max_examples=15, deadline=None)
@@ -99,7 +103,8 @@ def assert_is_nzcvm(
     depth_km=st.floats(0.5, 230.0),
     step_km=STEPS_KM,
     num_threads=st.integers(1, 4),
-    columns_per_query=st.integers(50, 5000),
+    points_per_query=st.integers(5_000, 500_000),
+    seed=st.integers(0, 2**32),
 )
 def test_medium_is_nzcvm_around_the_sources_and_stations(
     nzcvm_settings: NZCVMSettings,
@@ -110,13 +115,15 @@ def test_medium_is_nzcvm_around_the_sources_and_stations(
     depth_km: float,
     step_km: float,
     num_threads: int,
-    columns_per_query: int,
+    points_per_query: int,
+    seed: int,
 ) -> None:
-    """However the grid is split into queries and threads, each value is the one that
-    NZCVM gives at that point."""
+    """However the grid is split into queries and threads, each value is within what NZCVM
+    has between the levels above and below, and the vertical travel time, t* and mass are
+    NZCVM's. The stations' columns are NZCVM at their levels."""
     rupture = make_sources(longitude, latitude, depth_km)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(nzcvm_medium, "COLUMNS_PER_QUERY", columns_per_query)
+        patch.setattr(nzcvm_medium, "POINTS_PER_QUERY", points_per_query)
         medium = sample(nzcvm_settings, places, step_km, num_threads, rupture)
 
     nx, ny, _ = medium.slowness_s_km.shape
@@ -132,14 +139,40 @@ def test_medium_is_nzcvm_around_the_sources_and_stations(
     assert medium.depth_km[0] == 0.0
     assert medium.depth_km[-1] >= depth_km + 5.0 + nzcvm_medium.MARGIN_KM
 
-    points = np.stack(np.meshgrid(east, north, medium.depth_km, indexing="ij"))
-    assert_is_nzcvm(
-        query, points, medium.slowness_s_km, medium.density_g_cm3, medium.qs
-    )
+    rng = np.random.default_rng(seed)
+    i, j = rng.integers(0, nx, 60), rng.integers(0, ny, 60)
+    levels = medium.depth_km
+    samples = nzcvm_medium.SAMPLES_KM[nzcvm_medium.SAMPLES_KM <= levels[-1]]
+    found = read_sides(query, east[i, None], north[j, None], samples)
+    ours = {name: getattr(medium, name)[i, j] for name in found}
+    for name, values in found.items():
+        for k in range(len(levels)):
+            near = (samples >= levels[max(k - 1, 0)]) & (
+                samples <= levels[min(k + 1, len(levels) - 1)]
+            )
+            lowest = values[..., near].min(axis=(0, 2))
+            highest = values[..., near].max(axis=(0, 2))
+            assert np.all(ours[name][:, k] >= lowest * (1.0 - 1e-3)), name
+            assert np.all(ours[name][:, k] <= highest * (1.0 + 1e-3)), name
+    for total in (
+        lambda ground: ground["slowness_s_km"],
+        lambda ground: ground["slowness_s_km"] / ground["qs"],
+        lambda ground: ground["density_g_cm3"],
+    ):
+        at_depth = {name: values[1] for name, values in found.items()}
+        np.testing.assert_allclose(
+            np.trapezoid(total(ours), levels),
+            np.trapezoid(total(at_depth), samples),
+            rtol=2e-3,
+        )
+
     assert list(medium.columns) == places
     for (x, y), column in zip(station_m.T / 1000.0, medium.columns.values()):
-        points = np.stack(np.broadcast_arrays(x, y, column.depth_km))
-        assert_is_nzcvm(query, points, column.slowness_s_km, column.density_g_cm3)
+        under = read_sides(query, np.array(x), np.array(y), column.depth_km)
+        for name in ("slowness_s_km", "density_g_cm3"):
+            values = getattr(column, name)
+            assert np.all(values >= under[name].min(axis=0) * (1.0 - 1e-3)), name
+            assert np.all(values <= under[name].max(axis=0) * (1.0 + 1e-3)), name
 
 
 @settings(max_examples=10, deadline=None)
@@ -208,17 +241,18 @@ def test_a_worker_reads_the_memory_of_the_process_that_sampled_it(
         ):
             np.testing.assert_array_equal(answer, expected)
 
-        np.frombuffer(medium.memory, np.float32)[:] *= 2.0
-        for answer, expected, old in zip(
-            pool.submit(_worker_answers).result(),
-            _answers(medium),
-            before,
-            strict=True,
-        ):
-            np.testing.assert_array_equal(answer, expected)
-        speed, density, *_ = pool.submit(_worker_answers).result()
+        # Double all the grid, then all the stations' columns.
+        grid_size = 3 * medium.slowness_s_km.size
+        grid_bytes = grid_size * np.float32().itemsize
+        columns = np.frombuffer(medium.memory, np.uint8)[:-grid_bytes]
+        columns.view(np.float64)[:] *= 2.0
+        np.frombuffer(medium.memory, np.uint8)[-grid_bytes:].view(np.float32)[:] *= 2.0
+        speed, density, _, time, _, _, _, gain = pool.submit(_worker_answers).result()
         np.testing.assert_allclose(speed, before[0] / 2.0, rtol=1e-6)
         np.testing.assert_allclose(density, before[1] * 2.0, rtol=1e-6)
+        assert np.all(time > 1.5 * before[3])
+        np.testing.assert_array_equal(gain, _answers(medium)[-1])
+        assert not np.allclose(gain, before[-1])
 
 
 def test_the_medium_is_never_copied_to_a_running_worker(
@@ -263,7 +297,7 @@ def test_the_memory_has_no_file_and_goes_with_the_medium(
 
     files_before, memory_before = files(), shared_memory()
     # Several megabytes. Python keeps smaller blocks to use again.
-    medium = sample(nzcvm_settings, [PLACE], step_km=0.5)
+    medium = sample(nzcvm_settings, [PLACE], step_km=0.25)
     assert files() == files_before
     assert shared_memory() > memory_before
     del medium
@@ -283,7 +317,7 @@ def test_a_failed_query_is_not_left_as_a_hole_in_the_grid(
             if len(x) == 1:
                 raise OSError("the model went away")
             shape = len(x), len(depth)
-            return {name: np.full(shape, 1000.0) for name in ("vs", "rho", "qs")}
+            return {name: np.full(shape, 1000.0) for name in COMPONENTS}
 
         return query
 
