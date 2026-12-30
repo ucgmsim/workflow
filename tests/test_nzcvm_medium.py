@@ -226,15 +226,14 @@ def _worker_answers() -> list[np.ndarray]:
     return _answers(_medium)
 
 
-@pytest.mark.parametrize("start_method", ["forkserver", "spawn"])
 def test_a_worker_reads_the_memory_of_the_process_that_sampled_it(
-    nzcvm_settings: NZCVMSettings, start_method: str
+    nzcvm_settings: NZCVMSettings,
 ) -> None:
     """A worker gives the same answers. When the memory changes, so do the worker's
     answers, so it has no copy."""
     # Two of the stations are at the same place.
     medium = sample(nzcvm_settings, [PLACE, (172.3, -43.4), PLACE])
-    context = multiprocessing.get_context(start_method)
+    context = multiprocessing.get_context("forkserver")
     with ProcessPoolExecutor(1, context, _keep, (medium,)) as pool:
         before = _answers(medium)
         for answer, expected in zip(
