@@ -335,6 +335,7 @@ def empirical_records(
     rel_id: str,
     stations: pd.Index,
     periods: npt.NDArray[np.float64],
+    frequencies: npt.NDArray[np.float64],
 ) -> Iterator[dict[str, Any]]:
     """Read the empirical intensity measure estimates of a realisation.
 
@@ -351,6 +352,8 @@ def empirical_records(
         The stations to read.
     periods : np.ndarray
         The database's periods, which pSA is placed on.
+    frequencies : np.ndarray
+        The database's frequencies, which FAS is placed on.
 
     Yields
     ------
@@ -366,6 +369,7 @@ def empirical_records(
                 attrs["intensity_measure"]
             ] = node.dataset.sel(station=stations)
 
+    spectral_axes = {"pSA": ("period", periods), "FAS": ("frequency", frequencies)}
     for (model, component), ims in estimates.items():
         records = pd.DataFrame(
             {
@@ -378,12 +382,11 @@ def empirical_records(
         )
         spectra = {}
         for im, estimate in ims.items():
-            if im == "pSA":
-                estimate = estimate.reindex(period=periods).transpose(
-                    "station", "period"
-                )
-                spectra["pSA"] = np.exp(estimate["mean"].values).astype(np.float32)
-                spectra["pSA_sigma"] = estimate["std_Total"].values.astype(np.float32)
+            if im in spectral_axes:
+                dim, values = spectral_axes[im]
+                estimate = estimate.reindex({dim: values}).transpose("station", dim)
+                spectra[im] = np.exp(estimate["mean"].values).astype(np.float32)
+                spectra[f"{im}_sigma"] = estimate["std_Total"].values.astype(np.float32)
             else:
                 records[im] = np.exp(estimate["mean"].values)
                 records[f"{im}_sigma"] = estimate["std_Total"].values
@@ -458,7 +461,7 @@ def create_imdb(
                 ):
                     db.add_records(**records)
                 for records in empirical_records(
-                    dtree, rel_id, stations.index, periods
+                    dtree, rel_id, stations.index, periods, frequencies
                 ):
                     db.add_records(**records)
 
