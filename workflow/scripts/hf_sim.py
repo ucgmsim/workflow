@@ -173,7 +173,7 @@ def _build_sources(
     def plane_sources(plane: xr.Dataset) -> hf_simulation.Sources:
         plane = plane.transpose("dip", "strike")
         strike, dip = plane.attrs["strike"], plane.attrs["dip"]
-        longitude, latitude, depth = hf_simulation.plane_centres(
+        centres = hf_simulation.plane_centres(
             plane.attrs["longitude"],
             plane.attrs["latitude"],
             strike_deg=strike,
@@ -183,6 +183,7 @@ def _build_sources(
             cell_width_km=dy,
             shape=(plane.sizes["dip"], plane.sizes["strike"]),
         )
+        longitude, latitude, depth = (centre.ravel() for centre in centres)
         rupture_velocity = (
             rupture_velocities[plane.attrs["source"]]
             if "source" in plane.attrs
@@ -196,18 +197,20 @@ def _build_sources(
             strike_deg=strike,
             dip_deg=dip,
             rake_deg=plane.attrs["rake"],
-            moment_n_m=plane["moment"].values,
-            rupture_time_s=plane["rupture_time"].values,
-            rupture_speed_fraction=hf_simulation.rupture_speed_fraction(
-                depth,
-                hypocentre_depth,
+            moment_n_m=plane["moment"].values.ravel(),
+            rupture_time_s=plane["rupture_time"].values.ravel(),
+            rupture_speed_fraction=hf_simulation.scatter_rupture_speed(
+                hf_simulation.rupture_speed_fraction(
+                    depth,
+                    hypocentre_depth,
+                    fraction=rupture_velocity.rvfrac,
+                    shallow=rupture_velocity.rvfrac_shal,
+                    deep=rupture_velocity.rvfrac_deep,
+                ),
                 rng=rng,
-                fraction=rupture_velocity.rvfrac,
-                shallow=rupture_velocity.rvfrac_shal,
-                deep=rupture_velocity.rvfrac_deep,
                 sigma=sigma,
             ),
-            stress_drop_bars=plane["stress_drop"].values,
+            stress_drop_bars=plane["stress_drop"].values.ravel(),
         )
 
     return hf_simulation.concatenate([plane_sources(plane) for plane in planes])
