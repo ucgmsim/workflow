@@ -14,7 +14,6 @@ from nzcvm.config.grids.model import Projection
 from nzcvm.config.layers import LayerConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.grids.points import points_at_depth, points_grid
-from nzcvm.layers.core import Layer
 from nzcvm.layers.pipeline import build_pipeline
 from nzcvm.models.surface import Surface
 from shapely.geometry.base import BaseGeometry
@@ -60,19 +59,6 @@ def layers(
     return kept
 
 
-def _open(
-    settings: NZCVMSettings,
-    crs: pyproj.CRS,
-    geometry: BaseGeometry,
-    exclude: tuple[type[LayerConfig], ...],
-) -> tuple[Layer, Surface, Projection]:
-    """Load the pipeline over some ground, with the ground's surface and its CRS."""
-    pipeline = build_pipeline(geometry, layers(settings, exclude))
-    # In memory, or every query would read the DEM's tiles from disk again.
-    surface = Surface.load(settings.surface).hold(geometry.bounds)
-    return pipeline, surface, Projection(crs=crs)
-
-
 def point_query(
     settings: NZCVMSettings,
     crs: pyproj.CRS,
@@ -108,7 +94,10 @@ def point_query(
     PointQuery
         The query.
     """
-    pipeline, surface, projection = _open(settings, crs, geometry, exclude)
+    pipeline = build_pipeline(geometry, layers(settings, exclude))
+    # In memory, or every query would read the DEM's tiles from disk again.
+    surface = Surface.load(settings.surface).hold(geometry.bounds)
+    projection = Projection(crs=crs)
 
     def query(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> dict[str, np.ndarray]:
         shape = np.broadcast_shapes(np.shape(x), np.shape(y), np.shape(z))
@@ -161,7 +150,9 @@ def column_query(
     ColumnQuery
         The query. Threads can call it at the same time.
     """
-    pipeline, surface, projection = _open(settings, crs, geometry, exclude)
+    pipeline = build_pipeline(geometry, layers(settings, exclude))
+    surface = Surface.load(settings.surface).hold(geometry.bounds)
+    projection = Projection(crs=crs)
 
     def query(x: np.ndarray, y: np.ndarray, depth: np.ndarray) -> dict[str, np.ndarray]:
         top = points_at_depth(x, y, 0.0, surface, projection)
