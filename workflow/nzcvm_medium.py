@@ -27,7 +27,7 @@ from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 
 import hf_simulation
 from workflow import velocity_model
-from workflow.crs import transformers
+from workflow.crs import wgs_depth_to_projected
 from workflow.realisations import NZCVMSettings
 
 STEP_KM = 0.2
@@ -216,13 +216,14 @@ def sample_medium(
     SharedGridMedium
         The model.
     """
-    to_grid, _ = transformers(crs)
     # Stations at the same place share a column.
     places = list(
         dict.fromkeys(zip(longitude_deg.tolist(), latitude_deg.tolist(), strict=True))
     )
-    station_m = np.stack(to_grid.transform(*np.array(places).T))
-    source_m = to_grid.transform(sources.longitude_deg, sources.latitude_deg)
+    station_m = wgs_depth_to_projected(np.array(places)[:, ::-1], crs).T
+    source_m = wgs_depth_to_projected(
+        np.stack([sources.latitude_deg, sources.longitude_deg], axis=1), crs
+    ).T
     outline = np.concatenate([station_m, source_m], axis=1) / 1000.0
     # Columns at whole steps, so that a station's rays depend on the others only by round-off.
     first = np.floor((outline.min(axis=1) - MARGIN_KM) / step_km)

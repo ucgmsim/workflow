@@ -487,7 +487,7 @@ def test_hf_sim_frees_the_shared_grid_when_it_ends_and_when_it_fails(
 ) -> None:
     before = shared_memory()
     # Several megabytes. Python keeps smaller blocks to use again.
-    _run_hf(event, STATIONS, hf_sim.VelocityModel.NZCVM, grid_step_km=0.5)
+    _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM, grid_step_km=0.3)
     gc.collect()
     assert shared_memory() == before
 
@@ -498,7 +498,7 @@ def test_hf_sim_frees_the_shared_grid_when_it_ends_and_when_it_fails(
     still.to_netcdf(event / "stoch.h5", engine="h5netcdf")
     # Raised in a worker.
     with pytest.raises(ValueError, match="moment_n_m is zero"):
-        _run_hf(event, STATIONS, hf_sim.VelocityModel.NZCVM, grid_step_km=0.5)
+        _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM, grid_step_km=0.3)
     gc.collect()
     assert shared_memory() == before
 

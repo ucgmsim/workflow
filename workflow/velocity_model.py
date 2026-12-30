@@ -14,6 +14,7 @@ from nzcvm.config.grids.model import Projection
 from nzcvm.config.layers import LayerConfig
 from nzcvm.coordinates import Coordinate
 from nzcvm.grids.points import points_at_depth, points_grid
+from nzcvm.layers.core import Layer
 from nzcvm.layers.pipeline import build_pipeline
 from nzcvm.models.surface import Surface
 from shapely.geometry.base import BaseGeometry
@@ -59,6 +60,19 @@ def layers(
     return kept
 
 
+def _open(
+    settings: NZCVMSettings,
+    crs: pyproj.CRS,
+    geometry: BaseGeometry,
+    exclude: tuple[type[LayerConfig], ...],
+) -> tuple[Layer, Surface, Projection]:
+    """Load the pipeline over some ground, with the ground's surface and its CRS."""
+    pipeline = build_pipeline(geometry, layers(settings, exclude))
+    # In memory, or every query would read the DEM's tiles from disk again.
+    surface = Surface.load(settings.surface).hold(geometry.bounds)
+    return pipeline, surface, Projection(crs=crs)
+
+
 def point_query(
     settings: NZCVMSettings,
     crs: pyproj.CRS,
@@ -94,10 +108,7 @@ def point_query(
     PointQuery
         The query.
     """
-    pipeline = build_pipeline(geometry, layers(settings, exclude))
-    # In memory, or every query would read the DEM's tiles from disk again.
-    surface = Surface.load(settings.surface).hold(geometry.bounds)
-    projection = Projection(crs=crs)
+    pipeline, surface, projection = _open(settings, crs, geometry, exclude)
 
     def query(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> dict[str, np.ndarray]:
         shape = np.broadcast_shapes(np.shape(x), np.shape(y), np.shape(z))
@@ -150,18 +161,14 @@ def column_query(
     ColumnQuery
         The query. Threads can call it at the same time.
     """
-    pipeline = build_pipeline(geometry, layers(settings, exclude))
-    surface = Surface.load(settings.surface).hold(geometry.bounds)
-    projection = Projection(crs=crs)
+    pipeline, surface, projection = _open(settings, crs, geometry, exclude)
 
     def query(x: np.ndarray, y: np.ndarray, depth: np.ndarray) -> dict[str, np.ndarray]:
         top = points_at_depth(x, y, 0.0, surface, projection)
         levels = np.arange(len(depth))
         grid = top.isel({Coordinate.K: np.zeros_like(levels)})
         grid = grid.assign_coords({Coordinate.K: levels})
-        below = grid["depth"].copy(
-            data=np.broadcast_to(depth, grid["depth"].shape).astype(np.float32)
-        )
+        below = grid["depth"] + depth.astype(np.float32)  # The top is at depth zero.
         qualities = pipeline(grid.assign(depth=below, z=grid["z"] + below))
         return {
             str(name): qualities[name].squeeze(Coordinate.J).values
