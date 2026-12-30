@@ -13,6 +13,7 @@ Depths are below the ground, as they are in the 1-D model, so the ground is flat
 
 import ctypes
 import dataclasses
+import math
 import multiprocessing
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +22,7 @@ from typing import Self
 import numpy as np
 import pyproj
 import shapely
+import threadpoolctl
 from nzcvm.config.layers.backus import BackusAveragedLayerConfig
 
 import hf_simulation
@@ -32,23 +34,30 @@ STEP_KM = 0.2
 """Default distance between the grid's columns."""
 MARGIN_KM = 10.0
 """How far the grid reaches past the sources and stations, for rays that swing out."""
-LEVELS_KM = np.concatenate(
-    [
-        np.arange(0.0, 0.5, 0.05),
-        np.arange(0.5, 1.0, 0.1),
-        np.arange(1.0, 10.0, 0.2),
-        np.arange(10.0, 40.0, 1.0),
-        np.arange(40.0, 60.0, 5.0),
-        np.arange(60.0, 301.0, 10.0),
-    ]
-)
+# In whole metres first, so that every level is exactly one of the samples.
+_LEVELS_M = np.r_[
+    0:200:50,
+    200:600:100,
+    600:2000:200,
+    2000:4000:400,
+    4000:8000:1000,
+    8000:30000:2000,
+    30000:303000:4000,
+]
+LEVELS_KM = _LEVELS_M / 1000.0
 """Depths of the grid's levels. A grid stops at the first level that is deep enough."""
+SAMPLES_KM = (
+    np.union1d(_LEVELS_M, np.r_[0:200:10, 200:4000:50, 4000:303000:1000]) / 1000.0
+)
+"""Depths at which NZCVM is read, to average onto the levels. The value at a level alone is
+wrong where the ground jumps between levels: at the edges of basins, it more than doubles
+the median error in t*."""
 BOTTOM_KM = 60.0
 """The least depth of the grid: below the crust, so that rays can dive."""
 
-COLUMNS_PER_QUERY = 5000
-"""Columns read from NZCVM at once. A quarter as many take 1.4 times as long with one
-thread and 2.6 times with four. Four times as many save under a fifth of the time."""
+POINTS_PER_QUERY = 500_000
+"""Points read from NZCVM at once, in whole columns. A quarter as many take longer, and four
+times as many do not take less."""
 
 COLUMN_LEVELS = 64
 """Levels of a station's column. The first is 5 m down, and each step is 16% longer."""
@@ -68,16 +77,16 @@ class SharedGridMedium(hf_simulation.GridMedium):
     Parameters
     ----------
     memory : ctypes.Array
-        The values: slowness, density and Qs of the grid, then slowness and density of
-        the columns.
+        The slowness and density of the columns, in double precision, then the slowness,
+        density and Qs of the grid, in single precision.
     """
 
-    memory: ctypes.Array[ctypes.c_float]
+    memory: ctypes.Array[ctypes.c_byte]
 
     @classmethod
     def from_memory(
         cls,
-        memory: ctypes.Array[ctypes.c_float],
+        memory: ctypes.Array[ctypes.c_byte],
         crs: pyproj.CRS,
         corner_km: tuple[float, float],
         step_km: float,
@@ -156,14 +165,17 @@ class SharedGridMedium(hf_simulation.GridMedium):
 
 
 def _views(
-    memory: ctypes.Array[ctypes.c_float],
+    memory: ctypes.Array[ctypes.c_byte],
     shape: tuple[int, int, int],
     columns: tuple[int, int],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Split the memory into (property, easting, northing, depth) of the grid, and
-    (property, station, depth) of the columns."""
-    values = np.frombuffer(memory, np.float32)
-    grid, column = np.split(values, [3 * np.prod(shape)])
+    """Read the memory as (property, easting, northing, depth) of the grid, and
+    (property, station, depth) of the columns.
+
+    A `Column` in single precision would copy its values to double.
+    """
+    column = np.frombuffer(memory, np.float64, 2 * math.prod(columns))
+    grid = np.frombuffer(memory, np.float32, offset=column.nbytes)
     return grid.reshape(3, *shape), column.reshape(2, *columns)
 
 
@@ -178,7 +190,8 @@ def sample_medium(
 ) -> SharedGridMedium:
     """Sample a realisation's NZCVM around a rupture and its stations.
 
-    Backus averaging is left out, because it has no meaning at a point.
+    NZCVM is averaged onto the levels of the grid, so that the vertical travel time and t*
+    stay the same. NZCVM's own Backus averaging is left out, because it needs even levels.
 
     Parameters
     ----------
@@ -207,12 +220,13 @@ def sample_medium(
     station_m = np.stack(to_grid.transform(longitude_deg, latitude_deg))
     source_m = to_grid.transform(sources.longitude_deg, sources.latitude_deg)
     outline = np.concatenate([station_m, source_m], axis=1) / 1000.0
-    # Columns at whole steps, so that a station's rays do not depend on the others.
+    # Columns at whole steps, so that a station's rays depend on the others only by round-off.
     first = np.floor((outline.min(axis=1) - MARGIN_KM) / step_km)
     last = np.ceil((outline.max(axis=1) + MARGIN_KM) / step_km)
     east, north = (step_km * np.arange(low, high + 1) for low, high in zip(first, last))
     bottom = max(BOTTOM_KM, sources.depth_km.max() + MARGIN_KM)
     depth = LEVELS_KM[: np.searchsorted(LEVELS_KM, bottom) + 1]
+    samples = SAMPLES_KM[SAMPLES_KM <= depth[-1]]
     column_depth = np.append(0.0, np.geomspace(0.005, bottom, COLUMN_LEVELS - 1))
     query = velocity_model.column_query(
         settings,
@@ -224,36 +238,46 @@ def sample_medium(
     shape = len(east), len(north), len(depth)
     columns_shape = len(longitude_deg), COLUMN_LEVELS
     memory = multiprocessing.RawArray(
-        ctypes.c_float, 3 * int(np.prod(shape)) + 2 * int(np.prod(columns_shape))
+        ctypes.c_byte,
+        2 * math.prod(columns_shape) * ctypes.sizeof(ctypes.c_double)
+        + 3 * math.prod(shape) * ctypes.sizeof(ctypes.c_float),
     )
     grid, columns = _views(memory, shape, columns_shape)
 
     def fill(
-        out: np.ndarray, east_m: np.ndarray, north_m: np.ndarray, depth_km: np.ndarray
+        out: np.ndarray,
+        east_m: np.ndarray,
+        north_m: np.ndarray,
+        samples_km: np.ndarray,
+        weights: np.ndarray,
     ) -> None:
-        # As many of slowness, density and Qs as `out` has room for.
-        found = query(east_m, north_m, 1000.0 * depth_km)
+        found = query(east_m, north_m, 1000.0 * samples_km)
         # NZCVM's m/s and kg/m^3 are a thousand km/s and g/cm^3.
-        values = 1000.0 / found["vs"], found["rho"] / 1000.0, found["qs"]
-        for row, value in zip(out, values):
-            row[:] = value
+        slowness = 1000.0 / found["vs"]
+        out[0] = level_slowness = slowness @ weights
+        out[1] = (found["rho"] / 1000.0) @ weights
+        if len(out) > 2:
+            out[2] = level_slowness / ((slowness / found["qs"]) @ weights)
 
     grid_m = 1000.0 * np.stack(np.meshgrid(east, north, indexing="ij")).reshape(2, -1)
     # Straight into the shared memory, a few columns at a time: all of them at once would
-    # take several times as much.
-    blocks = [
-        (
-            out[:, i : i + COLUMNS_PER_QUERY],
-            *place[:, i : i + COLUMNS_PER_QUERY],
-            levels,
-        )
-        for out, place, levels in (
-            (grid.reshape(3, -1, len(depth)), grid_m, depth),
-            (columns, station_m, column_depth),
-        )
-        for i in range(0, place.shape[1], COLUMNS_PER_QUERY)
-    ]
-    with ThreadPoolExecutor(num_threads) as pool:
+    # take many times as much.
+    blocks = []
+    for out, place_m, sample_km, level_km in (
+        (grid.reshape(3, -1, len(depth)), grid_m, samples, depth),
+        # A station's column has levels enough to be read at the levels alone.
+        (columns, station_m, column_depth, column_depth),
+    ):
+        weights = hf_simulation.level_weights(sample_km, level_km).T
+        count = max(1, POINTS_PER_QUERY // len(sample_km))
+        for i in range(0, place_m.shape[1], count):
+            block = slice(i, i + count)
+            blocks.append((out[:, block], *place_m[:, block], sample_km, weights))
+    with (
+        # Or each thread would start its own BLAS threads.
+        threadpoolctl.threadpool_limits(limits=1, user_api="blas"),
+        ThreadPoolExecutor(num_threads) as pool,
+    ):
         for _ in pool.map(fill, *zip(*blocks)):
             pass  # Raises what the thread did.
     return SharedGridMedium.from_memory(
