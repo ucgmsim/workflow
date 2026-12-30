@@ -45,15 +45,19 @@ _LEVELS_M = np.r_[
     30000:303000:4000,
 ]
 LEVELS_KM = _LEVELS_M / 1000.0
-"""Depths of the grid's levels. A grid stops at the first level that is deep enough."""
+"""Depths of the grid's levels. A grid stops one level past those around its deepest source.
+
+No ray goes below its source, so nothing deeper is read. The extra level is there because
+the last one averages only the ground above it, and the ones that rays read must not."""
 SAMPLES_KM = (
     np.union1d(_LEVELS_M, np.r_[0:200:10, 200:4000:50, 4000:303000:1000]) / 1000.0
 )
 """Depths at which NZCVM is read, to average onto the levels. The value at a level alone is
 wrong where the ground jumps between levels: at the edges of basins, it more than doubles
 the median error in t*."""
-BOTTOM_KM = 60.0
-"""The least depth of the grid: below the crust, so that rays can dive."""
+COLUMN_BOTTOM_KM = 60.0
+"""The least depth of a station's column. It is below the crust, so that the column's levels
+are the same for every crustal rupture."""
 
 POINTS_PER_QUERY = 500_000
 """Points read from NZCVM at once, in whole columns. A quarter as many take longer, and four
@@ -229,10 +233,11 @@ def sample_medium(
     first = np.floor((outline.min(axis=1) - MARGIN_KM) / step_km)
     last = np.ceil((outline.max(axis=1) + MARGIN_KM) / step_km)
     east, north = (step_km * np.arange(low, high + 1) for low, high in zip(first, last))
-    bottom = max(BOTTOM_KM, sources.depth_km.max() + MARGIN_KM)
-    depth = LEVELS_KM[: np.searchsorted(LEVELS_KM, bottom) + 1]
+    deepest = sources.depth_km.max()
+    depth = LEVELS_KM[: np.searchsorted(LEVELS_KM, deepest) + 2]
     samples = SAMPLES_KM[SAMPLES_KM <= depth[-1]]
-    column_depth = np.append(0.0, np.geomspace(0.005, bottom, COLUMN_LEVELS - 1))
+    column_bottom = max(COLUMN_BOTTOM_KM, deepest + MARGIN_KM)
+    column_depth = np.append(0.0, np.geomspace(0.005, column_bottom, COLUMN_LEVELS - 1))
     query = velocity_model.column_query(
         settings,
         crs,
