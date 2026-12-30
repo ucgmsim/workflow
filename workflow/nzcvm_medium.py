@@ -112,7 +112,7 @@ class SharedGridMedium(hf_simulation.GridMedium):
         shape : tuple of int
             Shape of the grid, (easting, northing, depth).
         stations : sequence of tuple
-            Longitude and latitude of each station with a column.
+            Longitude and latitude of each column, all different.
         column_depth_km : np.ndarray
             Depth of each level of the stations' columns.
 
@@ -217,7 +217,11 @@ def sample_medium(
         The model.
     """
     to_grid, _ = transformers(crs)
-    station_m = np.stack(to_grid.transform(longitude_deg, latitude_deg))
+    # Stations at the same place share a column.
+    places = list(
+        dict.fromkeys(zip(longitude_deg.tolist(), latitude_deg.tolist(), strict=True))
+    )
+    station_m = np.stack(to_grid.transform(*np.array(places).T))
     source_m = to_grid.transform(sources.longitude_deg, sources.latitude_deg)
     outline = np.concatenate([station_m, source_m], axis=1) / 1000.0
     # Columns at whole steps, so that a station's rays depend on the others only by round-off.
@@ -236,7 +240,7 @@ def sample_medium(
     )
 
     shape = len(east), len(north), len(depth)
-    columns_shape = len(longitude_deg), COLUMN_LEVELS
+    columns_shape = len(places), COLUMN_LEVELS
     memory = multiprocessing.RawArray(
         ctypes.c_byte,
         2 * math.prod(columns_shape) * ctypes.sizeof(ctypes.c_double)
@@ -287,6 +291,6 @@ def sample_medium(
         step_km,
         depth,
         shape,
-        list(zip(longitude_deg.tolist(), latitude_deg.tolist(), strict=True)),
+        places,
         column_depth,
     )

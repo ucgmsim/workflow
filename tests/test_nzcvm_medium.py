@@ -232,7 +232,8 @@ def test_a_worker_reads_the_memory_of_the_process_that_sampled_it(
 ) -> None:
     """A worker gives the same answers. When the memory changes, so do the worker's
     answers, so it has no copy."""
-    medium = sample(nzcvm_settings, [PLACE, (172.3, -43.4)])
+    # Two of the stations are at the same place.
+    medium = sample(nzcvm_settings, [PLACE, (172.3, -43.4), PLACE])
     context = multiprocessing.get_context(start_method)
     with ProcessPoolExecutor(1, context, _keep, (medium,)) as pool:
         before = _answers(medium)
