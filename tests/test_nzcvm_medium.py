@@ -1,5 +1,6 @@
 """Tests for `workflow.nzcvm_medium`, NZCVM as the medium of the HF simulation."""
 
+import dataclasses
 import gc
 import multiprocessing
 import tempfile
@@ -137,7 +138,8 @@ def test_medium_is_nzcvm_around_the_sources_and_stations(
         assert line[0] <= inside.min() - nzcvm_medium.MARGIN_KM
         assert line[-1] >= inside.max() + nzcvm_medium.MARGIN_KM
     assert medium.depth_km[0] == 0.0
-    assert medium.depth_km[-1] >= depth_km + 5.0 + nzcvm_medium.MARGIN_KM
+    # Two levels at or below the deepest source, and no more.
+    assert np.count_nonzero(medium.depth_km >= rupture.depth_km.max()) == 2
 
     rng = np.random.default_rng(seed)
     i, j = rng.integers(0, nx, 60), rng.integers(0, ny, 60)
@@ -159,12 +161,11 @@ def test_medium_is_nzcvm_around_the_sources_and_stations(
         lambda ground: ground["slowness_s_km"] / ground["qs"],
         lambda ground: ground["density_g_cm3"],
     ):
-        at_depth = {name: values[1] for name, values in found.items()}
-        np.testing.assert_allclose(
-            np.trapezoid(total(ours), levels),
-            np.trapezoid(total(at_depth), samples),
-            rtol=2e-3,
-        )
+        # Either side of a step is right, and in a shallow grid one step is much of the sum.
+        sides = total(found)
+        summed = np.trapezoid(total(ours), levels)
+        assert np.all(summed >= np.trapezoid(sides.min(axis=0), samples) * (1.0 - 1e-3))
+        assert np.all(summed <= np.trapezoid(sides.max(axis=0), samples) * (1.0 + 1e-3))
 
     assert list(medium.columns) == places
     for (x, y), column in zip(station_m.T / 1000.0, medium.columns.values()):
@@ -173,6 +174,47 @@ def test_medium_is_nzcvm_around_the_sources_and_stations(
             values = getattr(column, name)
             assert np.all(values >= under[name].min(axis=0) * (1.0 - 1e-3)), name
             assert np.all(values <= under[name].max(axis=0) * (1.0 + 1e-3)), name
+
+
+@settings(max_examples=15, deadline=None)
+@given(
+    places=PLACES,
+    longitude=LONGITUDES,
+    latitude=LATITUDES,
+    depth_km=st.one_of(
+        st.floats(0.5, 230.0), st.sampled_from(nzcvm_medium.LEVELS_KM[4:40].tolist())
+    ),
+)
+def test_a_deeper_grid_gives_the_same_rays(
+    nzcvm_settings: NZCVMSettings,
+    places: list[tuple[float, float]],
+    longitude: float,
+    latitude: float,
+    depth_km: float,
+) -> None:
+    """The grid stops just below the deepest source, and no ray needs more."""
+    rupture = make_sources(longitude, latitude, depth_km)
+    medium = sample(nzcvm_settings, places, sources=rupture)
+    # The same columns, made deeper by moving one source down.
+    far_down = dataclasses.replace(
+        rupture, depth_km=rupture.depth_km + np.array([0.0, 60.0])
+    )
+    deeper = sample(nzcvm_settings, places, sources=far_down)
+    assert len(deeper.depth_km) > len(medium.depth_km)
+    for place in places:
+        station = hf_simulation.Station(*place, 0.045, 0.6)
+        rays, expected = (m.trace(rupture, station) for m in (medium, deeper))
+        for field in dataclasses.fields(rays):
+            np.testing.assert_allclose(
+                getattr(rays, field.name),
+                getattr(expected, field.name),
+                rtol=1e-6,
+                err_msg=field.name,
+            )
+    for ours, theirs in zip(
+        medium.properties_at(rupture), deeper.properties_at(rupture), strict=True
+    ):
+        np.testing.assert_allclose(ours, theirs, rtol=1e-6)
 
 
 @settings(max_examples=10, deadline=None)
