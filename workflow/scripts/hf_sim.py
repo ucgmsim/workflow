@@ -30,6 +30,7 @@ For More Help
 See the output of `hf-sim --help`.
 """
 
+import ctypes
 import functools
 import multiprocessing
 from collections.abc import Callable, Iterable
@@ -48,7 +49,7 @@ from tqdm.dask import TqdmCallback
 
 import hf_simulation
 from qcore import cli
-from workflow import log_utils, ray_tracing, realisations, sites, utils
+from workflow import log_utils, nzcvm_medium, realisations, sites, utils
 from workflow.realisations import (
     DomainParameters,
     HFConfig,
@@ -231,13 +232,21 @@ def _build_layers(velocity_model: HFVelocityModel1D) -> hf_simulation.Layers:
     )
 
 
-def _simulate_chunk(
-    station_chunk: xr.Dataset, time: np.ndarray, simulate: Callable[..., np.ndarray]
-) -> xr.DataArray:
-    """Simulate one dask block's worth of stations.
+_simulate: Callable[..., np.ndarray]
+"""In a worker, `hf_simulation.simulate` less the arguments that vary by station."""
 
-    `simulate` is `hf_simulation.simulate`, less the arguments that vary by station.
+
+def _start_worker(simulate: Callable[..., np.ndarray]) -> None:
+    """Keep what every chunk needs, so that a worker gets it once and not with each chunk.
+
+    A `nzcvm_medium.SharedGridMedium` can also only be sent as a worker starts.
     """
+    global _simulate
+    _simulate = simulate
+
+
+def _simulate_chunk(station_chunk: xr.Dataset, time: np.ndarray) -> xr.DataArray:
+    """Simulate one dask block's worth of stations, in a worker."""
     waveform = np.empty(
         (len(hf_simulation.COMPONENTS), station_chunk.sizes["station"], len(time)),
         np.float32,
@@ -249,7 +258,7 @@ def _simulate_chunk(
     # starts, because the limit only reaches libraries that are already loaded.
     with threadpoolctl.threadpool_limits(limits=1, user_api="blas"):
         for i, (*site, seed) in enumerate(rows):
-            waveform[:, i] = simulate(
+            waveform[:, i] = _simulate(
                 station=hf_simulation.Station(*site), rng=np.random.default_rng(seed)
             )
     # `hf_simulation` already uses the workflow's component labels, but orders them
@@ -275,6 +284,7 @@ def run_hf(
     velocity_model: Annotated[
         VelocityModel, typer.Option("--velocity-model")
     ] = VelocityModel.ONE_D,
+    grid_step_km: Annotated[float, typer.Option(min=0.05)] = nzcvm_medium.STEP_KM,
 ) -> None:
     """Run the HF simulation and write the HF output file.
 
@@ -292,6 +302,9 @@ def run_hf(
         Which velocity model to trace the rays through: the realisation's 1D model (the
         default) or NZCVM. The HF constants are calibrated with the 1D model, and NZCVM
         attenuates distant stations too little with them.
+    grid_step_km : float
+        Distance between the columns of the grid that NZCVM is sampled onto (km). Unused
+        with the 1D model. Half the distance takes four times the memory.
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     seeds = Seeds.read_from_realisation_or_random(realisation_ffp)
@@ -308,6 +321,8 @@ def run_hf(
         ["latitude", "longitude", "kappa_s", "q_frequency_exponent"]
     ].astype(np.float64)
 
+    num_workers = utils.get_available_cores()
+    logger = log_utils.get_logger(__name__)
     stations["seed"] = hf_simulation.station_seeds(
         seeds.hf_seed, stations.index.to_list()
     )
@@ -328,7 +343,7 @@ def run_hf(
     # `vref` is the Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
     medium: hf_simulation.Medium
     if velocity_model is VelocityModel.NZCVM:
-        medium = ray_tracing.sample_medium(
+        medium = nzcvm_medium.sample_medium(
             NZCVMSettings.read_from_realisation_or_defaults(
                 realisation_ffp, metadata.defaults_version
             ),
@@ -336,6 +351,13 @@ def run_hf(
             rupture,
             stations["longitude"].to_numpy(),
             stations["latitude"].to_numpy(),
+            step_km=grid_step_km,
+            num_threads=num_workers,
+        )
+        logger.info(
+            "sampled NZCVM",
+            grid_shape=medium.slowness_s_km.shape,
+            shared_gigabytes=round(ctypes.sizeof(medium.memory) / 1e9, 2),
         )
         stations["vref"] = [
             medium.columns[place].vs30
@@ -363,10 +385,8 @@ def run_hf(
     # realisation set to zero.
     time = time_axis(np.arange(nt) * dt, metadata.event_time)
 
-    num_workers = utils.get_available_cores()
     memory_chunk = TARGET_CHUNK_BYTES // (len(Component) * nt * np.float32().itemsize)
     chunk_size = max(1, min(memory_chunk, -(-len(stations) // (4 * num_workers))))
-    logger = log_utils.get_logger(__name__)
     logger.info(
         "concurrency settings",
         num_workers=num_workers,
@@ -377,7 +397,10 @@ def run_hf(
         # The simulation holds the GIL much of the time, so each dask thread hands its
         # chunk to a process.
         ProcessPoolExecutor(
-            num_workers, mp_context=multiprocessing.get_context("forkserver")
+            num_workers,
+            mp_context=multiprocessing.get_context("forkserver"),
+            initializer=_start_worker,
+            initargs=(simulate,),
         ) as pool,
         dask.config.set(scheduler="threads", num_workers=num_workers),
         TqdmCallback(desc="Station chunks"),
@@ -398,7 +421,7 @@ def run_hf(
 
         station_inputs = stations.to_xarray().chunk({"station": chunk_size})
         waveform = station_inputs.map_blocks(
-            lambda chunk: pool.submit(_simulate_chunk, chunk, time, simulate).result(),
+            lambda chunk: pool.submit(_simulate_chunk, chunk, time).result(),
             template=template,
         ).rename("waveform")
 

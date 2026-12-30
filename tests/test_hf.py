@@ -1,4 +1,6 @@
 import dataclasses
+import gc
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +13,7 @@ from hypothesis import strategies as st
 
 import hf_simulation
 from source_modelling import sources
-from workflow import defaults, ray_tracing, sites
+from workflow import defaults, nzcvm_medium, sites
 from workflow.bounding_box import BoundingBox
 from workflow.crs import DEFAULT_CRS
 from workflow.defaults import DefaultsVersion
@@ -309,6 +311,7 @@ def test_build_layers_truncates_the_model_at_the_moho() -> None:
 
 
 HF_SEED = 7
+GRID_STEP_KM = 5.0
 STATIONS = pd.DataFrame(
     {
         "latitude": [-43.2, -43.4, -43.6, -43.1, -43.9],
@@ -372,35 +375,33 @@ def event(tmp_path: Path, nzcvm_settings: NZCVMSettings) -> Path:
 
 
 def _run_hf(
-    event: Path, stations: pd.DataFrame = STATIONS, *options: hf_sim.VelocityModel
+    event: Path,
+    stations: pd.DataFrame = STATIONS,
+    velocity_model: hf_sim.VelocityModel = hf_sim.VelocityModel.ONE_D,
+    grid_step_km: float = GRID_STEP_KM,
 ) -> xr.Dataset:
+    """Run `hf-sim`, on a grid of NZCVM coarse enough to sample quickly."""
     sites.write_sites(stations, event / "stations.parquet")
     hf_sim.run_hf(
         event / "realisation.json",
         event / "stoch.h5",
         event / "stations.parquet",
         event / "realisation.hf",
-        *options,
+        velocity_model,
+        grid_step_km=grid_step_km,
     )
     return xr.load_dataset(event / "realisation.hf")
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        pytest.param((), id="default"),
-        pytest.param((hf_sim.VelocityModel.NZCVM,), id="nzcvm"),
-    ],
-)
+@pytest.mark.parametrize("velocity_model", hf_sim.VelocityModel)
 def test_hf_sim_writes_each_stations_own_simulation(
     event: Path,
     nzcvm_settings: NZCVMSettings,
-    options: tuple[hf_sim.VelocityModel, ...],
+    velocity_model: hf_sim.VelocityModel,
 ) -> None:
     """Each record is `simulate`'s for that station's site and seed, with the shared
-    rupture and the realisation's constants, in the format bb-sim reads. The default
-    velocity model is the 1D one."""
-    dataset = _run_hf(event, STATIONS, *options)
+    rupture and the realisation's constants, in the format bb-sim reads."""
+    dataset = _run_hf(event, STATIONS, velocity_model)
 
     assert dataset.attrs == {
         "start_sec": 0.0,
@@ -425,19 +426,20 @@ def test_hf_sim_writes_each_stations_own_simulation(
     }
 
     rupture = _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED)
-    if options:
-        medium = ray_tracing.sample_medium(
+    if velocity_model is hf_sim.VelocityModel.NZCVM:
+        medium = nzcvm_medium.sample_medium(
             nzcvm_settings,
             DEFAULT_CRS,
             rupture,
             STATIONS["longitude"].to_numpy(),
             STATIONS["latitude"].to_numpy(),
+            step_km=GRID_STEP_KM,
         )
         vref = [column.vs30 for column in medium.columns.values()]
     else:
-        velocity_model = HFVelocityModel1D.read_from_defaults(VERSION)
-        medium = hf_sim._build_layers(velocity_model)
-        vref = [velocity_model.vs30] * len(STATIONS)
+        layers = HFVelocityModel1D.read_from_defaults(VERSION)
+        medium = hf_sim._build_layers(layers)
+        vref = [layers.vs30] * len(STATIONS)
     np.testing.assert_allclose(dataset["vref"].sel(station=STATIONS.index), vref)
     seeds = hf_simulation.station_seeds(HF_SEED, STATIONS.index.to_list())
     for (name, site), seed in zip(STATIONS.iterrows(), seeds):
@@ -477,7 +479,35 @@ def test_hf_sim_does_not_depend_on_chunks_or_station_order(
     xr.testing.assert_identical(whole, _run_hf(event, STATIONS[::-1], velocity_model))
 
     some = _run_hf(event, STATIONS.iloc[[3, 1]], velocity_model)
-    xr.testing.assert_identical(whole.sel(station=some["station"]), some)
+    same = whole.sel(station=some["station"])
+    if velocity_model is hf_sim.VelocityModel.NZCVM:
+        # Rays are measured from the grid's corner, which depends on the other stations,
+        # so the records differ by round-off, and by where a ray stops bending.
+        peak = float(np.abs(same["waveform"]).max())
+        xr.testing.assert_allclose(same, some, rtol=0.0, atol=2e-3 * peak)
+    else:
+        xr.testing.assert_identical(same, some)
+
+
+def test_hf_sim_frees_the_shared_grid_when_it_ends_and_when_it_fails(
+    event: Path, shared_memory: Callable[[], set[str]]
+) -> None:
+    before = shared_memory()
+    # Several megabytes. Python keeps smaller blocks to use again.
+    _run_hf(event, STATIONS, hf_sim.VelocityModel.NZCVM, grid_step_km=1.0)
+    gc.collect()
+    assert shared_memory() == before
+
+    with xr.open_datatree(event / "stoch.h5") as tree:
+        still = tree.load()
+    for name in still.children:
+        still[name]["moment"] *= 0.0
+    still.to_netcdf(event / "stoch.h5", engine="h5netcdf")
+    # Raised in a worker.
+    with pytest.raises(ValueError, match="moment_n_m is zero"):
+        _run_hf(event, STATIONS, hf_sim.VelocityModel.NZCVM, grid_step_km=1.0)
+    gc.collect()
+    assert shared_memory() == before
 
 
 @pytest.mark.parametrize(
@@ -531,7 +561,9 @@ def test_station_seeds_on_name_only(seed: int, stations: list[str]) -> None:
         assert hf_simulation.station_seeds(seed, [station]).item() == expected_seed
 
 
-def test_a_chunk_is_simulated_on_one_blas_thread() -> None:
+def test_a_chunk_is_simulated_on_one_blas_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Several BLAS threads in each worker would compete for the cores."""
     threads = []
 
@@ -549,6 +581,7 @@ def test_a_chunk_is_simulated_on_one_blas_thread() -> None:
         {name: ("station", [value]) for name, value in station.items()},
         coords={"station": ["A"]},
     )
+    monkeypatch.setattr(hf_sim, "_simulate", simulate, raising=False)
     with threadpoolctl.threadpool_limits(limits=2, user_api="blas"):
-        hf_sim._simulate_chunk(chunk, np.arange(2), simulate)
+        hf_sim._simulate_chunk(chunk, np.arange(2))
     assert set(threads) == {1}
