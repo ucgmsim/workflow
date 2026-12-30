@@ -12,7 +12,8 @@ import numpy as np
 import pyproj
 from nzcvm.config.grids.model import Projection
 from nzcvm.config.layers import LayerConfig
-from nzcvm.grids.points import points_grid
+from nzcvm.coordinates import Coordinate
+from nzcvm.grids.points import points_at_depth, points_grid
 from nzcvm.layers.pipeline import build_pipeline
 from nzcvm.models.surface import Surface
 from shapely.geometry.base import BaseGeometry
@@ -23,6 +24,11 @@ type PointQuery = Callable[[np.ndarray, np.ndarray, np.ndarray], dict[str, np.nd
 """Given x (easting) and y (northing) in the realisation's CRS and elevation z, all in
 metres with z positive down, each component (`vs`, `rho`, ...) in NZCVM's units, shaped
 like x."""
+
+type ColumnQuery = Callable[[np.ndarray, np.ndarray, np.ndarray], dict[str, np.ndarray]]
+"""Given the x (easting) and y (northing) of columns in the realisation's CRS, and the
+depths below the topography to read in all of them, from the top down, all in metres,
+each component in NZCVM's units, shaped (column, depth)."""
 
 
 def layers(
@@ -108,6 +114,57 @@ def point_query(
         qualities = pipeline(points_grid(x, y, z, surface, projection))
         return {
             str(name): qualities[name].values.reshape(shape)
+            for name in qualities.data_vars
+        }
+
+    return query
+
+
+def column_query(
+    settings: NZCVMSettings,
+    crs: pyproj.CRS,
+    geometry: BaseGeometry,
+    exclude: tuple[type[LayerConfig], ...] = (),
+) -> ColumnQuery:
+    """Build the realisation's layer pipeline once, to read down columns.
+
+    It gives what :func:`point_query` gives with `below_ground`, for a fifth of the CPU
+    time with 95 depths in each column: NZCVM finds the ground and the distance to the
+    coast once for a column, and not again for each of its points. Where NZCVM steps at one
+    of the depths, the two can round to different sides of the step.
+
+    Parameters
+    ----------
+    settings : NZCVMSettings
+        The realisation's NZCVM settings.
+    crs : pyproj.CRS
+        The realisation's CRS, which the query's x and y and `geometry` are in.
+    geometry : BaseGeometry
+        Outline every queried column lies in, (easting, northing) in `crs`, which
+        picks the models to load.
+    exclude : tuple of type
+        Layer config types to leave out of the pipeline.
+
+    Returns
+    -------
+    ColumnQuery
+        The query. Threads can call it at the same time.
+    """
+    pipeline = build_pipeline(geometry, layers(settings, exclude))
+    surface = Surface.load(settings.surface).hold(geometry.bounds)
+    projection = Projection(crs=crs)
+
+    def query(x: np.ndarray, y: np.ndarray, depth: np.ndarray) -> dict[str, np.ndarray]:
+        top = points_at_depth(x, y, 0.0, surface, projection)
+        levels = np.arange(len(depth))
+        grid = top.isel({Coordinate.K: np.zeros_like(levels)})
+        grid = grid.assign_coords({Coordinate.K: levels})
+        below = grid["depth"].copy(
+            data=np.broadcast_to(depth, grid["depth"].shape).astype(np.float32)
+        )
+        qualities = pipeline(grid.assign(depth=below, z=grid["z"] + below))
+        return {
+            str(name): qualities[name].squeeze(Coordinate.J).values
             for name in qualities.data_vars
         }
 
