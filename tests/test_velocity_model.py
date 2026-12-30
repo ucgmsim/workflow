@@ -1,6 +1,8 @@
 """Tests for `workflow.velocity_model`, the realisation's NZCVM layers as a query."""
 
 import dataclasses
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pyproj
@@ -83,6 +85,25 @@ def test_query_reads_a_column(query: velocity_model.PointQuery) -> None:
     assert vs[0] == vs[1] >= 500.0
     assert np.all(np.diff(vs[2:]) > 0.0)
     assert np.all(np.diff(rho[2:]) > 0.0)
+
+
+def test_query_reads_the_surface_once(
+    nzcvm_settings: NZCVMSettings, tmp_path: Path
+) -> None:
+    """A query inside its geometry does not go back to the DEM on disk."""
+    dem = shutil.copytree(nzcvm_settings.surface, tmp_path / "dem.zarr")
+    query = velocity_model.point_query(
+        dataclasses.replace(nzcvm_settings, surface=dem),
+        DEFAULT_CRS,
+        shapely.Point(EASTING, NORTHING).buffer(5000.0),
+        exclude=(BackusAveragedLayerConfig,),
+        below_ground=True,
+    )
+    east = EASTING + np.linspace(-4000.0, 4000.0, 5)
+    north, depth = np.full(5, NORTHING), np.full(5, 1000.0)
+    before = query(east, north, depth)
+    shutil.rmtree(dem)
+    np.testing.assert_array_equal(query(east, north, depth)["vs"], before["vs"])
 
 
 def test_query_below_ground_hangs_from_the_topography(
