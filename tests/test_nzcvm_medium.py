@@ -1,10 +1,8 @@
 """Tests for `workflow.nzcvm_medium`, NZCVM as the medium of the HF simulation."""
 
 import dataclasses
-import gc
 import multiprocessing
 import tempfile
-from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -19,6 +17,7 @@ import hf_simulation
 from workflow import nzcvm_medium, velocity_model
 from workflow.crs import DEFAULT_CRS, transformers
 from workflow.realisations import NZCVMSettings
+from workflow.scripts import hf_sim
 
 LONGITUDES = st.floats(171.8, 172.4)
 LATITUDES = st.floats(-43.8, -43.3)
@@ -52,17 +51,20 @@ def sample(
     step_km: float = 5.0,
     num_threads: int = 1,
     sources: hf_simulation.Sources | None = None,
-) -> nzcvm_medium.SharedGridMedium:
+) -> hf_simulation.GridMedium:
     longitude, latitude = np.array(places).T
-    return nzcvm_medium.sample_medium(
-        nzcvm_settings,
-        DEFAULT_CRS,
-        sources or make_sources(),
-        longitude,
-        latitude,
-        step_km,
-        num_threads,
-    )
+    # The medium keeps its files' contents after they are deleted.
+    with tempfile.TemporaryDirectory() as directory:
+        return nzcvm_medium.sample_medium(
+            Path(directory),
+            nzcvm_settings,
+            DEFAULT_CRS,
+            sources or make_sources(),
+            longitude,
+            latitude,
+            step_km,
+            num_threads,
+        )
 
 
 @pytest.fixture(scope="module")
@@ -241,15 +243,8 @@ def test_more_stations_extend_the_grid_and_do_not_move_it(
 PLACE = (172.0, -43.6)
 FREQUENCY_HZ = np.geomspace(0.1, 50.0, 8)
 
-_medium: nzcvm_medium.SharedGridMedium
 
-
-def _keep(medium: nzcvm_medium.SharedGridMedium) -> None:
-    global _medium
-    _medium = medium
-
-
-def _answers(medium: nzcvm_medium.SharedGridMedium) -> list[np.ndarray]:
+def _answers(medium: hf_simulation.GridMedium) -> list[np.ndarray]:
     """Everything that a simulation asks of a medium."""
     rupture, station = make_sources(), hf_simulation.Station(*PLACE, 0.045, 0.6)
     rays = medium.trace(rupture, station)
@@ -264,49 +259,38 @@ def _answers(medium: nzcvm_medium.SharedGridMedium) -> list[np.ndarray]:
     ]
 
 
-def _worker_answers() -> list[np.ndarray]:
-    return _answers(_medium)
+def _worker_answers(directory: Path) -> list[np.ndarray]:
+    return _answers(hf_sim._open_medium(directory))
 
 
-def test_a_worker_reads_the_memory_of_the_process_that_sampled_it(
-    nzcvm_settings: NZCVMSettings,
+def test_a_worker_maps_the_files_and_opens_them_once(
+    nzcvm_settings: NZCVMSettings, tmp_path: Path
 ) -> None:
-    """A worker gives the same answers. When the memory changes, so do the worker's
-    answers, so it has no copy."""
+    """A worker gives the same answers. When the files change, so do the worker's answers,
+    so it has no copy, and it does not need them all to be there again."""
     # Two of the stations are at the same place.
-    medium = sample(nzcvm_settings, [PLACE, (172.3, -43.4), PLACE])
+    longitude, latitude = np.array([PLACE, (172.3, -43.4), PLACE]).T
+    medium = nzcvm_medium.sample_medium(
+        tmp_path, nzcvm_settings, DEFAULT_CRS, make_sources(), longitude, latitude, 5.0
+    )
     context = multiprocessing.get_context("forkserver")
-    with ProcessPoolExecutor(1, context, _keep, (medium,)) as pool:
+    with ProcessPoolExecutor(1, context) as pool:
         before = _answers(medium)
         for answer, expected in zip(
-            pool.submit(_worker_answers).result(), before, strict=True
+            pool.submit(_worker_answers, tmp_path).result(), before, strict=True
         ):
             np.testing.assert_array_equal(answer, expected)
 
-        # Double all the grid, then all the stations' columns.
-        grid_size = 3 * medium.slowness_s_km.size
-        grid_bytes = grid_size * np.float32().itemsize
-        columns = np.frombuffer(medium.memory, np.uint8)[:-grid_bytes]
-        columns.view(np.float64)[:] *= 2.0
-        np.frombuffer(medium.memory, np.uint8)[-grid_bytes:].view(np.float32)[:] *= 2.0
-        speed, density, _, time, _, _, _, gain = pool.submit(_worker_answers).result()
+        for name in (nzcvm_medium.GRID, nzcvm_medium.COLUMNS):
+            np.load(tmp_path / name, mmap_mode="r+")[:] *= 2.0
+        (tmp_path / nzcvm_medium.LAYOUT).unlink()
+        answers = pool.submit(_worker_answers, tmp_path).result()
+        speed, density, _, time, _, _, _, gain = answers
         np.testing.assert_allclose(speed, before[0] / 2.0, rtol=1e-6)
         np.testing.assert_allclose(density, before[1] * 2.0, rtol=1e-6)
         assert np.all(time > 1.5 * before[3])
         np.testing.assert_array_equal(gain, _answers(medium)[-1])
         assert not np.allclose(gain, before[-1])
-
-
-def test_the_medium_is_never_copied_to_a_running_worker(
-    nzcvm_settings: NZCVMSettings,
-) -> None:
-    medium = sample(nzcvm_settings, [PLACE])
-    context = multiprocessing.get_context("forkserver")
-    with (
-        ProcessPoolExecutor(1, context) as pool,
-        pytest.raises(RuntimeError, match="inheritance"),
-    ):
-        pool.submit(_answers, medium).result()
 
 
 def test_the_medium_cannot_be_changed_by_a_reader(
@@ -325,26 +309,11 @@ def test_the_medium_cannot_be_changed_by_a_reader(
             values[...] = 1.0
 
 
-def test_the_memory_has_no_file_and_goes_with_the_medium(
-    nzcvm_settings: NZCVMSettings, shared_memory: Callable[[], set[str]]
-) -> None:
-    """There is nothing to delete, even if the process is killed."""
-
-    def files() -> set[Path]:
-        return {
-            path
-            for root in ("/dev/shm", tempfile.gettempdir())
-            for path in Path(root).glob("pym-*")
-        }
-
-    files_before, memory_before = files(), shared_memory()
-    # Several megabytes. Python keeps smaller blocks to use again.
-    medium = sample(nzcvm_settings, [PLACE], step_km=0.25)
-    assert files() == files_before
-    assert shared_memory() > memory_before
-    del medium
-    gc.collect()
-    assert shared_memory() == memory_before
+def test_a_new_file_has_all_of_its_space(tmp_path: Path) -> None:
+    """Or a disk that fills up later would kill the process with a bus error."""
+    path = tmp_path / "values.npy"
+    nzcvm_medium._create(path, np.float32, (3, 1000, 1000))
+    assert 512 * path.stat().st_blocks >= path.stat().st_size > 12_000_000
 
 
 def test_a_failed_query_is_not_left_as_a_hole_in_the_grid(

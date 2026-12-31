@@ -30,9 +30,9 @@ For More Help
 See the output of `hf-sim --help`.
 """
 
-import ctypes
 import functools
 import multiprocessing
+import tempfile
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from enum import StrEnum
@@ -232,21 +232,23 @@ def _build_layers(velocity_model: HFVelocityModel1D) -> hf_simulation.Layers:
     )
 
 
-_simulate: Callable[..., np.ndarray]
-"""In a worker, `hf_simulation.simulate` less the arguments that vary by station."""
+_open_medium = functools.cache(nzcvm_medium.open_medium)
+"""Open a medium once in each worker, and not for every chunk."""
 
 
-def _start_worker(simulate: Callable[..., np.ndarray]) -> None:
-    """Keep what every chunk needs, so that a worker gets it once and not with each chunk.
+def _simulate_chunk(
+    station_chunk: xr.Dataset,
+    time: np.ndarray,
+    simulate: Callable[..., np.ndarray],
+    medium: hf_simulation.Medium | Path,
+) -> xr.DataArray:
+    """Simulate one dask block's worth of stations, in a worker.
 
-    A `nzcvm_medium.SharedGridMedium` can also only be sent as a worker starts.
+    `simulate` is `hf_simulation.simulate` less the medium and the arguments that vary by
+    station. A `Path` is the directory of a medium too large to send with each chunk.
     """
-    global _simulate
-    _simulate = simulate
-
-
-def _simulate_chunk(station_chunk: xr.Dataset, time: np.ndarray) -> xr.DataArray:
-    """Simulate one dask block's worth of stations, in a worker."""
+    if isinstance(medium, Path):
+        medium = _open_medium(medium)
     waveform = np.empty(
         (len(hf_simulation.COMPONENTS), station_chunk.sizes["station"], len(time)),
         np.float32,
@@ -258,8 +260,10 @@ def _simulate_chunk(station_chunk: xr.Dataset, time: np.ndarray) -> xr.DataArray
     # starts, because the limit only reaches libraries that are already loaded.
     with threadpoolctl.threadpool_limits(limits=1, user_api="blas"):
         for i, (*site, seed) in enumerate(rows):
-            waveform[:, i] = _simulate(
-                station=hf_simulation.Station(*site), rng=np.random.default_rng(seed)
+            waveform[:, i] = simulate(
+                medium=medium,
+                station=hf_simulation.Station(*site),
+                rng=np.random.default_rng(seed),
             )
     # `hf_simulation` already uses the workflow's component labels, but orders them
     # 090, 000, ver; waveform files store them in `Component` order.
@@ -304,7 +308,9 @@ def run_hf(
         attenuates distant stations too little with them.
     grid_step_km : float
         Distance between the columns of the grid that NZCVM is sampled onto (km). Unused
-        with the 1D model. Half the distance takes four times the memory.
+        with the 1D model. Half the distance takes four times the space.
+        The grid is in a temporary directory while the simulation runs, so `$TMPDIR` needs
+        room for it.
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     seeds = Seeds.read_from_realisation_or_random(realisation_ffp)
@@ -340,111 +346,115 @@ def run_hf(
         # No station's stream: theirs come from hashes of this seed and their names.
         np.random.default_rng(seeds.hf_seed),
     )
-    # `vref` is the Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
-    medium: hf_simulation.Medium
-    if velocity_model is VelocityModel.NZCVM:
-        medium = nzcvm_medium.sample_medium(
-            NZCVMSettings.read_from_realisation_or_defaults(
-                realisation_ffp, metadata.defaults_version
-            ),
-            domain_parameters.crs,
-            rupture,
-            stations["longitude"].to_numpy(),
-            stations["latitude"].to_numpy(),
-            step_km=grid_step_km,
-            num_threads=num_workers,
-        )
-        logger.info(
-            "sampled NZCVM",
-            grid_shape=medium.slowness_s_km.shape,
-            shared_gigabytes=round(ctypes.sizeof(medium.memory) / 1e9, 2),
-        )
-        stations["vref"] = [
-            medium.columns[place].vs30
-            for place in zip(stations["longitude"], stations["latitude"])
-        ]
-    else:
-        velocity_model_1d = HFVelocityModel1D.read_from_realisation_or_defaults(
-            realisation_ffp, metadata.defaults_version
-        )
-        medium = _build_layers(velocity_model_1d)
-        stations["vref"] = velocity_model_1d.vs30
-    simulate = functools.partial(
-        hf_simulation.simulate,
-        sources=rupture,
-        medium=medium,
-        path_duration=PATH_DURATIONS[config.path["path_duration_model"]],
-        duration_s=domain_parameters.duration,
-        dt_s=dt,
-        c0=config.source["corner_frequency_constant"],
-        c_alpha=config.source["corner_frequency_alpha"],
-    )
-    # As `simulate` counts its samples.
-    nt = round(domain_parameters.duration / dt)
-    # The record starts at the origin time. This was a configurable `t_sec` that every
-    # realisation set to zero.
-    time = time_axis(np.arange(nt) * dt, metadata.event_time)
-
-    memory_chunk = TARGET_CHUNK_BYTES // (len(Component) * nt * np.float32().itemsize)
-    chunk_size = max(1, min(memory_chunk, -(-len(stations) // (4 * num_workers))))
-    logger.info(
-        "concurrency settings",
-        num_workers=num_workers,
-        memory_bound_stations=memory_chunk,
-        chunk_size=chunk_size,
-    )
-    with (
-        # The simulation holds the GIL much of the time, so each dask thread hands its
-        # chunk to a process.
-        ProcessPoolExecutor(
-            num_workers,
-            mp_context=multiprocessing.get_context("forkserver"),
-            initializer=_start_worker,
-            initargs=(simulate,),
-        ) as pool,
-        dask.config.set(scheduler="threads", num_workers=num_workers),
-        TqdmCallback(desc="Station chunks"),
-    ):
-        template = xr.DataArray(
-            da.empty(
-                (len(Component), len(stations), nt),
-                dtype=np.float32,
-                chunks=(len(Component), chunk_size, nt),
-            ),
-            dims=["component", "station", "time"],
-            coords={
-                "component": list(Component),
-                "station": stations.index,
-                "time": time,
-            },
-        )
-
-        station_inputs = stations.to_xarray().chunk({"station": chunk_size})
-        waveform = station_inputs.map_blocks(
-            lambda chunk: pool.submit(_simulate_chunk, chunk, time).result(),
-            template=template,
-        ).rename("waveform")
-
-        dataset = xr.merge(
-            [
-                waveform,
-                station_inputs[
-                    [
-                        "latitude",
-                        "longitude",
-                        "seed",
-                        "vref",
-                        "kappa_s",
-                        "q_frequency_exponent",
-                    ]
-                ],
+    with tempfile.TemporaryDirectory(prefix="hf-sim-") as scratch:
+        # `vref` is the Vs30 the HF waveforms are simulated at, which bb-sim amplifies from.
+        medium: hf_simulation.Medium | Path
+        if velocity_model is VelocityModel.NZCVM:
+            medium = Path(scratch)
+            grid = nzcvm_medium.sample_medium(
+                medium,
+                NZCVMSettings.read_from_realisation_or_defaults(
+                    realisation_ffp, metadata.defaults_version
+                ),
+                domain_parameters.crs,
+                rupture,
+                stations["longitude"].to_numpy(),
+                stations["latitude"].to_numpy(),
+                step_km=grid_step_km,
+                num_threads=num_workers,
+            )
+            logger.info(
+                "sampled NZCVM",
+                grid_shape=grid.slowness_s_km.shape,
+                gigabytes=round(3 * grid.slowness_s_km.nbytes / 1e9, 2),
+            )
+            stations["vref"] = [
+                grid.columns[place].vs30
+                for place in zip(stations["longitude"], stations["latitude"])
             ]
+        else:
+            velocity_model_1d = HFVelocityModel1D.read_from_realisation_or_defaults(
+                realisation_ffp, metadata.defaults_version
+            )
+            medium = _build_layers(velocity_model_1d)
+            stations["vref"] = velocity_model_1d.vs30
+        simulate = functools.partial(
+            hf_simulation.simulate,
+            sources=rupture,
+            path_duration=PATH_DURATIONS[config.path["path_duration_model"]],
+            duration_s=domain_parameters.duration,
+            dt_s=dt,
+            c0=config.source["corner_frequency_constant"],
+            c_alpha=config.source["corner_frequency_alpha"],
         )
-        dataset.attrs = {
-            "start_sec": 0.0,
-            "dt": dt,
-            "nt": nt,
-            "units": "cm/s^2",
-        }
-        dataset.to_netcdf(out_file, engine="h5netcdf")
+        # As `simulate` counts its samples.
+        nt = round(domain_parameters.duration / dt)
+        # The record starts at the origin time. This was a configurable `t_sec` that every
+        # realisation set to zero.
+        time = time_axis(np.arange(nt) * dt, metadata.event_time)
+
+        memory_chunk = TARGET_CHUNK_BYTES // (
+            len(Component) * nt * np.float32().itemsize
+        )
+        chunk_size = max(1, min(memory_chunk, -(-len(stations) // (4 * num_workers))))
+        logger.info(
+            "concurrency settings",
+            num_workers=num_workers,
+            memory_bound_stations=memory_chunk,
+            chunk_size=chunk_size,
+        )
+        with (
+            # The simulation holds the GIL much of the time, so each dask thread hands its
+            # chunk to a process.
+            ProcessPoolExecutor(
+                num_workers,
+                mp_context=multiprocessing.get_context("forkserver"),
+            ) as pool,
+            dask.config.set(scheduler="threads", num_workers=num_workers),
+            TqdmCallback(desc="Station chunks"),
+        ):
+            template = xr.DataArray(
+                da.empty(
+                    (len(Component), len(stations), nt),
+                    dtype=np.float32,
+                    chunks=(len(Component), chunk_size, nt),
+                ),
+                dims=["component", "station", "time"],
+                coords={
+                    "component": list(Component),
+                    "station": stations.index,
+                    "time": time,
+                },
+            )
+
+            station_inputs = stations.to_xarray().chunk({"station": chunk_size})
+            waveform = station_inputs.map_blocks(
+                lambda chunk: pool.submit(
+                    _simulate_chunk, chunk, time, simulate, medium
+                ).result(),
+                template=template,
+            ).rename("waveform")
+
+            dataset = xr.merge(
+                [
+                    waveform,
+                    station_inputs[
+                        [
+                            "latitude",
+                            "longitude",
+                            "seed",
+                            "vref",
+                            "kappa_s",
+                            "q_frequency_exponent",
+                        ]
+                    ],
+                ]
+            )
+            dataset.attrs = {
+                "start_sec": 0.0,
+                "dt": dt,
+                "nt": nt,
+                "units": "cm/s^2",
+            }
+            dataset.to_netcdf(out_file, engine="h5netcdf")
     realisations.append_log_entry(realisation_ffp)

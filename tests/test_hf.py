@@ -1,7 +1,8 @@
 import dataclasses
 import gc
-from collections.abc import Callable
+import tempfile
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -397,6 +398,7 @@ def _run_hf(
 def test_hf_sim_writes_each_stations_own_simulation(
     event: Path,
     nzcvm_settings: NZCVMSettings,
+    tmp_path: Path,
     velocity_model: hf_sim.VelocityModel,
 ) -> None:
     """Each record is `simulate`'s for that station's site and seed, with the shared
@@ -428,6 +430,7 @@ def test_hf_sim_writes_each_stations_own_simulation(
     rupture = _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED)
     if velocity_model is hf_sim.VelocityModel.NZCVM:
         medium = nzcvm_medium.sample_medium(
+            tmp_path,
             nzcvm_settings,
             DEFAULT_CRS,
             rupture,
@@ -482,14 +485,32 @@ def test_hf_sim_does_not_depend_on_chunks_or_station_order(
     xr.testing.assert_identical(whole.sel(station=some["station"]), some)
 
 
-def test_hf_sim_frees_the_shared_grid_when_it_ends_and_when_it_fails(
-    event: Path, shared_memory: Callable[[], set[str]]
+def test_hf_sim_deletes_the_grid_when_it_ends_and_when_it_fails(
+    event: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    before = shared_memory()
-    # Several megabytes. Python keeps smaller blocks to use again.
-    _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM, grid_step_km=0.2)
-    gc.collect()
-    assert shared_memory() == before
+    scratch = tmp_path_factory.mktemp("scratch")
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    written = []
+    sample_medium = nzcvm_medium.sample_medium
+
+    def spy(directory: Path, *args: Any, **kwargs: Any) -> hf_simulation.GridMedium:
+        medium = sample_medium(directory, *args, **kwargs)
+        written.append((directory / nzcvm_medium.GRID).is_relative_to(scratch))
+        return medium
+
+    def left() -> list[str]:
+        """List the grid's files, and those deleted but still mapped, which take space."""
+        gc.collect()
+        maps = Path("/proc/self/maps").read_text().splitlines()
+        return [str(path) for path in scratch.glob("hf-sim-*")] + [
+            line for line in maps if "/hf-sim-" in line
+        ]
+
+    monkeypatch.setattr(nzcvm_medium, "sample_medium", spy)
+    _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM)
+    assert left() == []
 
     with xr.open_datatree(event / "stoch.h5") as tree:
         still = tree.load()
@@ -498,9 +519,21 @@ def test_hf_sim_frees_the_shared_grid_when_it_ends_and_when_it_fails(
     still.to_netcdf(event / "stoch.h5", engine="h5netcdf")
     # Raised in a worker.
     with pytest.raises(ValueError, match="moment_n_m is zero"):
-        _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM, grid_step_km=0.2)
-    gc.collect()
-    assert shared_memory() == before
+        _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM)
+    assert left() == []
+    assert written == [True, True]
+
+
+def test_hf_sim_never_sends_the_grid_to_a_worker(
+    event: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It would arrive as a copy, which takes gigabytes in each worker."""
+
+    def refuse(_: object) -> None:
+        raise AssertionError("the grid was pickled")
+
+    monkeypatch.setattr(hf_simulation.GridMedium, "__reduce__", refuse)
+    _run_hf(event, STATIONS, hf_sim.VelocityModel.NZCVM)
 
 
 @pytest.mark.parametrize(
@@ -554,9 +587,7 @@ def test_station_seeds_on_name_only(seed: int, stations: list[str]) -> None:
         assert hf_simulation.station_seeds(seed, [station]).item() == expected_seed
 
 
-def test_a_chunk_is_simulated_on_one_blas_thread(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_chunk_is_simulated_on_one_blas_thread() -> None:
     """Several BLAS threads in each worker would compete for the cores."""
     threads = []
 
@@ -574,7 +605,8 @@ def test_a_chunk_is_simulated_on_one_blas_thread(
         {name: ("station", [value]) for name, value in station.items()},
         coords={"station": ["A"]},
     )
-    monkeypatch.setattr(hf_sim, "_simulate", simulate, raising=False)
     with threadpoolctl.threadpool_limits(limits=2, user_api="blas"):
-        hf_sim._simulate_chunk(chunk, np.arange(2))
+        hf_sim._simulate_chunk(
+            chunk, np.arange(2), simulate, hf_simulation.Layers(*np.ones((4, 1)))
+        )
     assert set(threads) == {1}

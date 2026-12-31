@@ -64,17 +64,6 @@ def nzcvm_settings(nzcvm_data_root: Path) -> NZCVMSettings:
 
 
 @pytest.fixture
-def shared_memory() -> Callable[[], set[str]]:
-    """List the shared memory that this process has mapped from `multiprocessing`."""
-
-    def mapped() -> set[str]:
-        maps = Path("/proc/self/maps").read_text().splitlines()
-        return {line for line in maps if "/pym-" in line}
-
-    return mapped
-
-
-@pytest.fixture
 def register_region(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[[str, shapely.Geometry], str]:
