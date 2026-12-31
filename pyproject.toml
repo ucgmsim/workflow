@@ -24,7 +24,7 @@ dependencies = [
   "region-geo>=2026.12.2",
   # HACK: Required to stop ucgmsim-imdb throwing errors
   "duckdb<2",
-  "ucgmsim-imdb>=2026.10.1",
+  "ucgmsim-imdb>=2026.12.4",
   "ucgmsim-srf>=2026.10.2",
   # Data Formats
   "pandas[parquet, hdf5]",
