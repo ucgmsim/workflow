@@ -1,9 +1,9 @@
 """NZCVM as the medium of the high-frequency simulation.
 
 `hf_simulation.GridMedium` traces rays through a grid. :func:`sample_medium` fills one from
-the realisation's NZCVM, in memory that the simulation's worker processes share: the grid
-takes gigabytes, so there is one copy for all of them. NZCVM itself takes gigabytes too, and
-only the process that samples it loads it.
+the realisation's NZCVM, in files that the simulation's worker processes map with
+:func:`open_medium`: the grid takes gigabytes, so there is one copy for all of them. NZCVM
+itself takes gigabytes too, and only the process that samples it loads it.
 
 The ground just under a station matters more than the rest and changes faster, so each
 station also has a column of its own.
@@ -11,13 +11,9 @@ station also has a column of its own.
 Depths are below the ground, as they are in the 1-D model, so the ground is flat here.
 """
 
-import ctypes
-import dataclasses
-import math
-import multiprocessing
-from collections.abc import Callable, Sequence
+import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Self
+from pathlib import Path
 
 import numpy as np
 import pyproj
@@ -66,124 +62,65 @@ times as many do not take less."""
 COLUMN_LEVELS = 64
 """Levels of a station's column. The first is 5 m down, and each step is 16% longer."""
 
+GRID = "grid.npy"
+"""File of the grid's slowness, density and Qs, (property, easting, northing, depth)."""
+COLUMNS = "columns.npy"
+"""File of the columns' slowness and density, (property, station, depth). In double
+precision, because a `Column` in single precision would copy its values to double."""
+LAYOUT = "layout.npz"
+"""File of where the grid and the columns are."""
 
-@dataclasses.dataclass(frozen=True)
-class SharedGridMedium(hf_simulation.GridMedium):
-    """A `GridMedium` whose values are in memory that processes share.
 
-    Give it to a worker process as the process starts, such as in the `initargs` of a
-    `ProcessPoolExecutor`. The worker then reads the same memory. Pickling it at any other
-    time is an error, so it is never copied by accident.
+def _create(path: Path, dtype: type[np.floating], shape: tuple[int, ...]) -> np.ndarray:
+    """Make an array in a new file, with all of its space reserved.
 
-    The memory has no name in the filesystem, so nothing has to delete it: it goes when the
-    last process that uses it ends, however it ends.
+    Without that, a full disk would kill the process at some later write to the array.
+    """
+    array = np.lib.format.open_memmap(path, mode="w+", dtype=dtype, shape=shape)
+    with path.open("r+b") as file:
+        os.posix_fallocate(file.fileno(), 0, path.stat().st_size)
+    return np.asarray(array)
+
+
+def open_medium(directory: Path) -> hf_simulation.GridMedium:
+    """Open a medium that :func:`sample_medium` wrote.
+
+    The values are mapped and not read, so every process that opens them shares one copy.
 
     Parameters
     ----------
-    memory : ctypes.Array
-        The slowness and density of the columns, in double precision, then the slowness,
-        density and Qs of the grid, in single precision.
+    directory : Path
+        Where the medium is.
+
+    Returns
+    -------
+    hf_simulation.GridMedium
+        The medium. Its arrays are read-only.
     """
-
-    memory: ctypes.Array[ctypes.c_byte]
-
-    @classmethod
-    def from_memory(
-        cls,
-        memory: ctypes.Array[ctypes.c_byte],
-        crs: pyproj.CRS,
-        corner_km: tuple[float, float],
-        step_km: float,
-        depth_km: np.ndarray,
-        shape: tuple[int, int, int],
-        stations: Sequence[tuple[float, float]],
-        column_depth_km: np.ndarray,
-    ) -> Self:
-        """Read the medium in some memory, without a copy.
-
-        Parameters
-        ----------
-        memory : ctypes.Array
-            The values.
-        crs : pyproj.CRS
-            The projected CRS of the grid, in metres.
-        corner_km : tuple of float
-            Easting and northing of the first column of the grid.
-        step_km : float
-            Distance between columns.
-        depth_km : np.ndarray
-            Depth of each level of the grid.
-        shape : tuple of int
-            Shape of the grid, (easting, northing, depth).
-        stations : sequence of tuple
-            Longitude and latitude of each column, all different.
-        column_depth_km : np.ndarray
-            Depth of each level of the stations' columns.
-
-        Returns
-        -------
-        SharedGridMedium
-            The medium. Its arrays are read-only.
-        """
-        grid, columns = _views(memory, shape, (len(stations), len(column_depth_km)))
-        grid.flags.writeable = columns.flags.writeable = False
-        slowness, density, qs = grid
-        return cls(
-            crs=crs,
-            corner_km=corner_km,
-            step_km=step_km,
-            depth_km=depth_km,
+    slowness, density, qs = np.asarray(np.load(directory / GRID, mmap_mode="r"))
+    columns = np.asarray(np.load(directory / COLUMNS, mmap_mode="r"))
+    with np.load(directory / LAYOUT) as layout:
+        east, north = layout["corner_km"].tolist()
+        column_depth = layout["column_depth_km"]
+        return hf_simulation.GridMedium(
+            crs=pyproj.CRS(layout["crs"].item()),
+            corner_km=(east, north),
+            step_km=layout["step_km"].item(),
+            depth_km=layout["depth_km"],
             slowness_s_km=slowness,
             density_g_cm3=density,
             qs=qs,
             columns={
-                station: hf_simulation.Column(column_depth_km, *column)
-                for station, column in zip(
-                    stations, columns.swapaxes(0, 1), strict=True
+                (longitude, latitude): hf_simulation.Column(column_depth, *column)
+                for (longitude, latitude), column in zip(
+                    layout["places"].tolist(), columns.swapaxes(0, 1), strict=True
                 )
             },
-            memory=memory,
         )
-
-    def __reduce__(self) -> tuple[Callable[..., Self], tuple[object, ...]]:
-        """Pickle a handle on the memory, and not the values.
-
-        Returns
-        -------
-        rebuild : callable
-            :meth:`from_memory`.
-        arguments : tuple
-            Its arguments.
-        """
-        column = next(iter(self.columns.values()))
-        return type(self).from_memory, (
-            self.memory,
-            self.crs,
-            self.corner_km,
-            self.step_km,
-            self.depth_km,
-            self.slowness_s_km.shape,
-            list(self.columns),
-            column.depth_km,
-        )
-
-
-def _views(
-    memory: ctypes.Array[ctypes.c_byte],
-    shape: tuple[int, int, int],
-    columns: tuple[int, int],
-) -> tuple[np.ndarray, np.ndarray]:
-    """Read the memory as (property, easting, northing, depth) of the grid, and
-    (property, station, depth) of the columns.
-
-    A `Column` in single precision would copy its values to double.
-    """
-    column = np.frombuffer(memory, np.float64, 2 * math.prod(columns))
-    grid = np.frombuffer(memory, np.float32, offset=column.nbytes)
-    return grid.reshape(3, *shape), column.reshape(2, *columns)
 
 
 def sample_medium(
+    directory: Path,
     settings: NZCVMSettings,
     crs: pyproj.CRS,
     sources: hf_simulation.Sources,
@@ -191,7 +128,7 @@ def sample_medium(
     latitude_deg: np.ndarray,
     step_km: float = STEP_KM,
     num_threads: int = 1,
-) -> SharedGridMedium:
+) -> hf_simulation.GridMedium:
     """Sample a realisation's NZCVM around a rupture and its stations.
 
     NZCVM is averaged onto the levels of the grid, so that the vertical travel time and t*
@@ -199,6 +136,9 @@ def sample_medium(
 
     Parameters
     ----------
+    directory : Path
+        An existing directory to write the medium to, for :func:`open_medium`. It must stay
+        for as long as the medium is used.
     settings : NZCVMSettings
         The realisation's NZCVM settings.
     crs : pyproj.CRS
@@ -210,15 +150,20 @@ def sample_medium(
     latitude_deg : np.ndarray
         WGS84 latitude of each station.
     step_km : float
-        Distance between the grid's columns. The memory it takes goes as one over its
+        Distance between the grid's columns. The space it takes goes as one over its
         square.
     num_threads : int
         How many threads query NZCVM.
 
     Returns
     -------
-    SharedGridMedium
-        The model.
+    hf_simulation.GridMedium
+        The model, as :func:`open_medium` gives it.
+
+    Raises
+    ------
+    OSError
+        If the directory has too little space.
     """
     # Stations at the same place share a column.
     places = list(
@@ -245,14 +190,8 @@ def sample_medium(
         exclude=(BackusAveragedLayerConfig,),
     )
 
-    shape = len(east), len(north), len(depth)
-    columns_shape = len(places), COLUMN_LEVELS
-    memory = multiprocessing.RawArray(
-        ctypes.c_byte,
-        2 * math.prod(columns_shape) * ctypes.sizeof(ctypes.c_double)
-        + 3 * math.prod(shape) * ctypes.sizeof(ctypes.c_float),
-    )
-    grid, columns = _views(memory, shape, columns_shape)
+    grid = _create(directory / GRID, np.float32, (3, len(east), len(north), len(depth)))
+    columns = _create(directory / COLUMNS, np.float64, (2, len(places), COLUMN_LEVELS))
 
     def fill(
         out: np.ndarray,
@@ -270,7 +209,7 @@ def sample_medium(
             out[2] = level_slowness / ((slowness / found["qs"]) @ weights)
 
     grid_m = 1000.0 * np.stack(np.meshgrid(east, north, indexing="ij")).reshape(2, -1)
-    # Straight into the shared memory, a few columns at a time: all of them at once would
+    # Straight into the files, a few columns at a time: all of them at once would
     # take many times as much.
     blocks = []
     for out, place_m, sample_km, level_km in (
@@ -290,13 +229,13 @@ def sample_medium(
     ):
         for _ in pool.map(fill, *zip(*blocks)):
             pass  # Raises what the thread did.
-    return SharedGridMedium.from_memory(
-        memory,
-        crs,
-        (float(east[0]), float(north[0])),
-        step_km,
-        depth,
-        shape,
-        places,
-        column_depth,
+    np.savez(
+        directory / LAYOUT,
+        crs=crs.srs,
+        corner_km=[east[0], north[0]],
+        step_km=step_km,
+        depth_km=depth,
+        places=places,
+        column_depth_km=column_depth,
     )
+    return open_medium(directory)
