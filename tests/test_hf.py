@@ -1,5 +1,8 @@
 import dataclasses
+import gc
+import tempfile
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -11,13 +14,15 @@ from hypothesis import strategies as st
 
 import hf_simulation
 from source_modelling import sources
-from workflow import defaults, sites
+from workflow import defaults, nzcvm_medium, sites
 from workflow.bounding_box import BoundingBox
+from workflow.crs import DEFAULT_CRS
 from workflow.defaults import DefaultsVersion
 from workflow.realisations import (
     DomainParameters,
     HFConfig,
     HFVelocityModel1D,
+    NZCVMSettings,
     RealisationMetadata,
     RuptureVelocity,
     Seeds,
@@ -307,6 +312,7 @@ def test_build_layers_truncates_the_model_at_the_moho() -> None:
 
 
 HF_SEED = 7
+GRID_STEP_KM = 5.0
 STATIONS = pd.DataFrame(
     {
         "latitude": [-43.2, -43.4, -43.6, -43.1, -43.9],
@@ -319,7 +325,7 @@ STATIONS = pd.DataFrame(
 
 
 @pytest.fixture
-def event(tmp_path: Path) -> Path:
+def event(tmp_path: Path, nzcvm_settings: NZCVMSettings) -> Path:
     """A directory with the inputs `hf-sim` reads: two small planes and five stations.
 
     The record is 39.999 s at 0.01 s, which rounds to 4000 samples but truncates to 3999.
@@ -338,6 +344,7 @@ def event(tmp_path: Path) -> Path:
         RealisationMetadata(name="test", version="1", defaults_version=VERSION),
         SourceConfig({"crustal": point}),
         Seeds(1, 1, 1, 1, hf_seed=HF_SEED),
+        nzcvm_settings,
         HFConfig(
             source={
                 "stress_drop_bars": 50.0,
@@ -368,21 +375,35 @@ def event(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run_hf(event: Path, stations: pd.DataFrame = STATIONS) -> xr.Dataset:
+def _run_hf(
+    event: Path,
+    stations: pd.DataFrame = STATIONS,
+    velocity_model: hf_sim.VelocityModel = hf_sim.VelocityModel.ONE_D,
+    grid_step_km: float = GRID_STEP_KM,
+) -> xr.Dataset:
+    """Run `hf-sim`, on a grid of NZCVM coarse enough to sample quickly."""
     sites.write_sites(stations, event / "stations.parquet")
     hf_sim.run_hf(
         event / "realisation.json",
         event / "stoch.h5",
         event / "stations.parquet",
         event / "realisation.hf",
+        velocity_model,
+        grid_step_km=grid_step_km,
     )
     return xr.load_dataset(event / "realisation.hf")
 
 
-def test_hf_sim_writes_each_stations_own_simulation(event: Path) -> None:
+@pytest.mark.parametrize("velocity_model", hf_sim.VelocityModel)
+def test_hf_sim_writes_each_stations_own_simulation(
+    event: Path,
+    nzcvm_settings: NZCVMSettings,
+    tmp_path: Path,
+    velocity_model: hf_sim.VelocityModel,
+) -> None:
     """Each record is `simulate`'s for that station's site and seed, with the shared
     rupture and the realisation's constants, in the format bb-sim reads."""
-    dataset = _run_hf(event)
+    dataset = _run_hf(event, STATIONS, velocity_model)
 
     assert dataset.attrs == {
         "start_sec": 0.0,
@@ -406,20 +427,36 @@ def test_hf_sim_writes_each_stations_own_simulation(event: Path) -> None:
         "q_frequency_exponent",
     }
 
-    velocity_model = HFVelocityModel1D.read_from_defaults(VERSION)
-    np.testing.assert_allclose(dataset["vref"], velocity_model.vs30)
+    rupture = _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED)
+    if velocity_model is hf_sim.VelocityModel.NZCVM:
+        medium = nzcvm_medium.sample_medium(
+            tmp_path,
+            nzcvm_settings,
+            DEFAULT_CRS,
+            rupture,
+            STATIONS["longitude"].to_numpy(),
+            STATIONS["latitude"].to_numpy(),
+            step_km=GRID_STEP_KM,
+        )
+        vref = [column.vs30 for column in medium.columns.values()]
+    else:
+        layers = HFVelocityModel1D.read_from_defaults(VERSION)
+        medium = hf_sim._build_layers(layers)
+        vref = [layers.vs30] * len(STATIONS)
+    np.testing.assert_allclose(dataset["vref"].sel(station=STATIONS.index), vref)
     seeds = hf_simulation.station_seeds(HF_SEED, STATIONS.index.to_list())
     for (name, site), seed in zip(STATIONS.iterrows(), seeds):
         assert dataset["seed"].sel(station=name).item() == seed
+        station = hf_simulation.Station(
+            site["longitude"],
+            site["latitude"],
+            site["kappa_s"],
+            site["q_frequency_exponent"],
+        )
         expected = hf_simulation.simulate(
-            _build_sources(event / "stoch.h5", sigma=0.2, seed=HF_SEED),
-            hf_sim._build_layers(velocity_model),
-            hf_simulation.Station(
-                site["longitude"],
-                site["latitude"],
-                site["kappa_s"],
-                site["q_frequency_exponent"],
-            ),
+            rupture,
+            medium,
+            station,
             hf_simulation.BOORE_THOMPSON_2015,
             duration_s=39.999,
             dt_s=0.01,
@@ -432,17 +469,71 @@ def test_hf_sim_writes_each_stations_own_simulation(event: Path) -> None:
         np.testing.assert_allclose(record, expected, atol=1e-5 * np.abs(expected).max())
 
 
+@pytest.mark.parametrize("velocity_model", hf_sim.VelocityModel)
 def test_hf_sim_does_not_depend_on_chunks_or_station_order(
-    event: Path, monkeypatch: pytest.MonkeyPatch
+    event: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    velocity_model: hf_sim.VelocityModel,
 ) -> None:
-    whole = _run_hf(event)
+    whole = _run_hf(event, STATIONS, velocity_model)
 
     monkeypatch.setattr(hf_sim, "TARGET_CHUNK_BYTES", 1)
     monkeypatch.setattr(hf_sim.utils, "get_available_cores", lambda: 1)
-    xr.testing.assert_identical(whole, _run_hf(event, STATIONS[::-1]))
+    xr.testing.assert_identical(whole, _run_hf(event, STATIONS[::-1], velocity_model))
 
-    some = _run_hf(event, STATIONS.iloc[[3, 1]])
+    some = _run_hf(event, STATIONS.iloc[[3, 1]], velocity_model)
     xr.testing.assert_identical(whole.sel(station=some["station"]), some)
+
+
+def test_hf_sim_deletes_the_grid_when_it_ends_and_when_it_fails(
+    event: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scratch = tmp_path_factory.mktemp("scratch")
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    written = []
+    sample_medium = nzcvm_medium.sample_medium
+
+    def spy(directory: Path, *args: Any, **kwargs: Any) -> hf_simulation.GridMedium:
+        medium = sample_medium(directory, *args, **kwargs)
+        written.append((directory / nzcvm_medium.GRID).is_relative_to(scratch))
+        return medium
+
+    def left() -> list[str]:
+        """List the grid's files, and those deleted but still mapped, which take space."""
+        gc.collect()
+        maps = Path("/proc/self/maps").read_text().splitlines()
+        return [str(path) for path in scratch.glob("hf-sim-*")] + [
+            line for line in maps if "/hf-sim-" in line
+        ]
+
+    monkeypatch.setattr(nzcvm_medium, "sample_medium", spy)
+    _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM)
+    assert left() == []
+
+    with xr.open_datatree(event / "stoch.h5") as tree:
+        still = tree.load()
+    for name in still.children:
+        still[name]["moment"] *= 0.0
+    still.to_netcdf(event / "stoch.h5", engine="h5netcdf")
+    # Raised in a worker.
+    with pytest.raises(ValueError, match="moment_n_m is zero"):
+        _run_hf(event, STATIONS[:1], hf_sim.VelocityModel.NZCVM)
+    assert left() == []
+    assert written == [True, True]
+
+
+def test_hf_sim_never_sends_the_grid_to_a_worker(
+    event: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It would arrive as a copy, which takes gigabytes in each worker."""
+
+    def refuse(_: object) -> None:
+        raise AssertionError("the grid was pickled")
+
+    monkeypatch.setattr(hf_simulation.GridMedium, "__reduce__", refuse)
+    _run_hf(event, STATIONS, hf_sim.VelocityModel.NZCVM)
 
 
 @pytest.mark.parametrize(
@@ -515,5 +606,7 @@ def test_a_chunk_is_simulated_on_one_blas_thread() -> None:
         coords={"station": ["A"]},
     )
     with threadpoolctl.threadpool_limits(limits=2, user_api="blas"):
-        hf_sim._simulate_chunk(chunk, np.arange(2), simulate)
+        hf_sim._simulate_chunk(
+            chunk, np.arange(2), simulate, hf_simulation.Layers(*np.ones((4, 1)))
+        )
     assert set(threads) == {1}

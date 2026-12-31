@@ -19,7 +19,7 @@ dependencies = [
   "hf-simulation>=2026.12.2",
   "site-calculation>=2026.12.1",
   "source_modelling>=2026.12.3",
-  "nzcvm>=2026.12.4",
+  "nzcvm>=2026.12.6",
   "rupture-generator>=2026.12.2",
   "region-geo>=2026.12.2",
   # HACK: Required to stop ucgmsim-imdb throwing errors
@@ -70,7 +70,7 @@ constraint-dependencies = ["zfpy!=1.0.1.post0"]
 
 [tool.uv.sources]
 # Unreleased. Replace with a released version before merging.
-hf-simulation = { git = "https://github.com/ucgmsim/high-frequency.git", rev = "7203427321ff67140281623eb5c511809c2e4c0c" }
+hf-simulation = { git = "https://github.com/ucgmsim/high-frequency.git", rev = "3748694ce581388808d3c82dd95448568cd980bb" }
 
 [tool.ty.src]
 # Generated/dynamic schema definitions that ty cannot usefully analyse.
