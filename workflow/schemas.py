@@ -1330,18 +1330,15 @@ HF_CONFIG_SCHEMA = _with_segments(
                     ): And(NUMBER, _is_non_negative),
                 },
             },
-            Literal("path", description="Which rays, and how the medium attenuates"): {
-                Literal("rayset", description="ray types 1: direct, 2: moho"): [
-                    Or(1, 2)
-                ],
+            Literal("path", description="The path from the source to the site"): {
                 Literal(
                     "path_duration_model",
-                    description="0: GP2010, 1: WUS, 2: ENA, 11: BT2014, 12: BT2015",
-                ): Or(0, 1, 2, 11, 12),
-            },
-            Literal("site", description="The near-surface"): {
-                Literal("fmax_hz", description="High-frequency cutoff"): And(
-                    NUMBER, _is_positive
+                    description="0: GP2010, 11: BT2014, 12: BT2015",
+                ): Or(
+                    0,
+                    11,
+                    12,
+                    error="path_duration_model must be 0 (GP2010), 11 (BT2014) or 12 (BT2015), not {}",
                 ),
             },
             Literal("record", description="The shape of the record to produce"): {

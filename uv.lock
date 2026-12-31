@@ -873,33 +873,11 @@ wheels = [
 
 [[package]]
 name = "hf-simulation"
-version = "2026.12.2"
-source = { registry = "https://pypi.org/simple" }
+version = "2026.12.3.dev15+g720342732"
+source = { git = "https://github.com/ucgmsim/high-frequency.git?rev=7203427321ff67140281623eb5c511809c2e4c0c#7203427321ff67140281623eb5c511809c2e4c0c" }
 dependencies = [
     { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/95/77/7be12f77e8fea4dc5cf84bb61d7bd82372b30721ff53a00de52b29b28ecd/hf_simulation-2026.12.2.tar.gz", hash = "sha256:de38e24edcd5d08de794bdf798795d485e43bf31cff7e5286cb0949fbcdade58", size = 917489, upload-time = "2026-12-24T20:24:44.018Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/c7/6fcb69aff4e642d7a3c9fadd5402bf2233a54112d76ea5adb44b734e316b/hf_simulation-2026.12.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:d9dc6e41517c36553ca353faad18370337fed3f9eca2901da9522dd9ca3371de", size = 493900, upload-time = "2026-12-24T20:24:15.192Z" },
-    { url = "https://files.pythonhosted.org/packages/69/27/d9429cba6c1c51be9daf0d90ff5212a33fc23b27f972b5de4e06edee4616/hf_simulation-2026.12.2-cp313-cp313-macosx_11_0_x86_64.whl", hash = "sha256:e340d4114b0cbcb3472dfb7ca43c76ea486274603f2b58594b6dcce77ea53921", size = 699934, upload-time = "2026-12-24T20:24:16.745Z" },
-    { url = "https://files.pythonhosted.org/packages/41/b1/c709fdedc86af2c07677e599c6119987c214a7f5f19238efa4de0d69caa0/hf_simulation-2026.12.2-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:e86fc7f59ff32452e310d7156e331069c39b89511920b41132de87a6f69b8226", size = 6500227, upload-time = "2026-12-24T20:24:18.24Z" },
-    { url = "https://files.pythonhosted.org/packages/5a/b3/618d9058eea3b40b7a66cecf19daad0b1d859d46c706cc03cc4157e84550/hf_simulation-2026.12.2-cp313-cp313-win_amd64.whl", hash = "sha256:3f99a924e2940dc9641a4e7e4598c665552a99a17ac6b576946dc9721822b8cc", size = 689346, upload-time = "2026-12-24T20:24:19.956Z" },
-    { url = "https://files.pythonhosted.org/packages/e4/05/0e09ea5a7f7a03287af543ceab6a9873ecbb08b77afaf8562494a9d8421c/hf_simulation-2026.12.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:3c3f24f57c3dd8b53392199e21b3ca3c7d072867a3526d6583c19ec709c5b5c1", size = 494225, upload-time = "2026-12-24T20:24:21.369Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/8b/384eb42be117d5f1ee214c97b99600461c9653e707cf3e247e90e46604ba/hf_simulation-2026.12.2-cp314-cp314-macosx_11_0_x86_64.whl", hash = "sha256:d535b1c1f055d2e27c4fa696ac4d138a72a02c3f44b4e6eba48126dc6580f323", size = 700768, upload-time = "2026-12-24T20:24:22.717Z" },
-    { url = "https://files.pythonhosted.org/packages/81/77/e44c818d7e301b6a6549ca4f3d3f98c6cc17019ad680d306fe0b3ccd40b8/hf_simulation-2026.12.2-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:873151cd9627658d27ea920ed486639fddc4d28e37d326659ef459a357570739", size = 6509680, upload-time = "2026-12-24T20:24:23.95Z" },
-    { url = "https://files.pythonhosted.org/packages/1f/26/339925455974d20ec0aaf9f9b665facc5da831a0b202ff8e7c0a98e98b09/hf_simulation-2026.12.2-cp314-cp314-win_amd64.whl", hash = "sha256:ecc9b36070e83c00279cfc2f58bad4ffe7215e3fe2a15934c782d5dd50daf994", size = 707026, upload-time = "2026-12-24T20:24:25.691Z" },
-    { url = "https://files.pythonhosted.org/packages/a8/bd/d27dc4d10fc23059d42185d8084d68b61c0e8393fcb6c10d5d5d472c2ab6/hf_simulation-2026.12.2-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:20f97cbdc29afefde09622d419be206a5ad3abdfd167b0a67632cede06a19411", size = 490675, upload-time = "2026-12-24T20:24:26.859Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/e0/62d3e59bbc303e0df8495046a2dd4c09d0dcbe4a52a189318fd6543c8cda/hf_simulation-2026.12.2-cp314-cp314t-macosx_11_0_x86_64.whl", hash = "sha256:4e25254be951f73da9e2630ea9349c2f0bd3f1e5e3c1696fc65189a7bcce210c", size = 694942, upload-time = "2026-12-24T20:24:28.045Z" },
-    { url = "https://files.pythonhosted.org/packages/e5/11/52985834089438ada51be8e90f8b719624b15f60f0a38517dc28aef2dbc7/hf_simulation-2026.12.2-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:ec2b6471ef6c73ad14726cc049c57bb7287a215b51095dfe55204d8542a80b21", size = 6506695, upload-time = "2026-12-24T20:24:29.237Z" },
-    { url = "https://files.pythonhosted.org/packages/26/ba/33a020a33a9fbe7a176f069f5d848437e95ca78dc81593f897245d869c55/hf_simulation-2026.12.2-cp314-cp314t-win_amd64.whl", hash = "sha256:f52ce54cc6c8df645533ff1cbbc37229b1381ccd0543224fd7b8afd1727d921d", size = 703188, upload-time = "2026-12-24T20:24:30.64Z" },
-    { url = "https://files.pythonhosted.org/packages/d0/06/6210654fac091625525181e035b387698224a53b9f4dda0c817335324ff9/hf_simulation-2026.12.2-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:65146641ba357f006ad54a7ad780d8fdbdf5207dd1fc109c52f8ef6ae56b0dcd", size = 494194, upload-time = "2026-12-24T20:24:31.76Z" },
-    { url = "https://files.pythonhosted.org/packages/ca/93/902a795c4cb1db3d987ce3920b06798ae4cba11a1c6ef8c25aac921fecd0/hf_simulation-2026.12.2-cp315-cp315-macosx_11_0_x86_64.whl", hash = "sha256:300a427ff3a36a45a1e6c6bf80181d922a935e609c6f958743508d8a2765e838", size = 701092, upload-time = "2026-12-24T20:24:33.307Z" },
-    { url = "https://files.pythonhosted.org/packages/c9/cf/ddc9f914eef38b06b8507b93819596b2bb0094d617189862b1642b5785f8/hf_simulation-2026.12.2-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:421d987bb9abf425f5d342601d14be90db7e4ad4735b65bb699bd45425ef5edd", size = 6511852, upload-time = "2026-12-24T20:24:34.852Z" },
-    { url = "https://files.pythonhosted.org/packages/0e/13/ec5cb7fc636838396920fc8fc5da3d393c3ad5fe5f274b17e3415bcf9fa3/hf_simulation-2026.12.2-cp315-cp315-win_amd64.whl", hash = "sha256:8a0728a13b7ca3e78e61911cc8e3b7267dc3bdc43c7b4e08c92e6ef6ae9f9e73", size = 707274, upload-time = "2026-12-24T20:24:36.883Z" },
-    { url = "https://files.pythonhosted.org/packages/f4/84/decbaa9d517f02572b7a3e3772326e5450c4410ce1cbfcc672a26c5230ff/hf_simulation-2026.12.2-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:a82ffdd8b10381056e3ebcd52eec1694c4b574b50b999d36fb8e1f75c8b91fbf", size = 490914, upload-time = "2026-12-24T20:24:38.203Z" },
-    { url = "https://files.pythonhosted.org/packages/47/ec/179fb0d81870a6c963a09831a0cce8fdba81d078acd25ee02dfaf8fae3db/hf_simulation-2026.12.2-cp315-cp315t-macosx_11_0_x86_64.whl", hash = "sha256:95cad38bc1f3363555b7c33e6a18512fa415937abbb7f8b785528ab70193e237", size = 695158, upload-time = "2026-12-24T20:24:39.511Z" },
-    { url = "https://files.pythonhosted.org/packages/87/96/e7c99bd930575e8b82ca2a700f969137ab7e6043a77fda9394e43758398b/hf_simulation-2026.12.2-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:c0321a63c49315dabd2f3e4b5cd0b0414d6af5f6f24f4b08462b8b48562c8d99", size = 6508805, upload-time = "2026-12-24T20:24:41.157Z" },
-    { url = "https://files.pythonhosted.org/packages/38/9d/39aed3e8a9c09b24880cc3797ec3e10a15bdbc0519adfada610ee512fe8c/hf_simulation-2026.12.2-cp315-cp315t-win_amd64.whl", hash = "sha256:5cf0d1cfb45096b368d58dfd31e3781c08c6e8989730417b72016a4de4581f16", size = 703388, upload-time = "2026-12-24T20:24:42.563Z" },
+    { name = "pyproj" },
 ]
 
 [[package]]
@@ -3462,7 +3440,7 @@ requires-dist = [
     { name = "deptry", marker = "extra == 'dev'" },
     { name = "duckdb", specifier = "<2" },
     { name = "h5py", specifier = ">=3.15.1" },
-    { name = "hf-simulation", specifier = ">=2026.12.2" },
+    { name = "hf-simulation", git = "https://github.com/ucgmsim/high-frequency.git?rev=7203427321ff67140281623eb5c511809c2e4c0c" },
     { name = "hypothesis", extras = ["numpy"], marker = "extra == 'test'", specifier = ">=6.0.0" },
     { name = "im-calculation", specifier = ">=2026.12.3" },
     { name = "npdlint", marker = "extra == 'dev'" },

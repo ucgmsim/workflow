@@ -537,8 +537,12 @@ def _validate_section(
             return changes, []
         except schema.SchemaError as schema_error:
             message, unknown_keys = _extract_error(key, schema_error)
+            # With their values, which may have asked for something.
+            removals = ", ".join(
+                f"{_dotted([path])}={_get_path(section, path)}" for path in unknown_keys
+            )
             if not unknown_keys or not prompter.ask(
-                f"  Remove {_dotted(unknown_keys)} from {key}?",
+                f"  Remove {removals} from {key}?",
                 Action.TRIM,
                 key,
                 [f"  {message}"],
@@ -547,7 +551,7 @@ def _validate_section(
             # Every removal must succeed, or the loop would not make progress.
             if not all(_remove_path(section, path) for path in unknown_keys):
                 return changes, [message]
-            changes.append(f"{key}: removed {_dotted(unknown_keys)}")
+            changes.append(f"{key}: removed {removals}")
         except Exception as error:  # noqa: BLE001
             return changes, [f"Error in {key}: {error}"]
 
