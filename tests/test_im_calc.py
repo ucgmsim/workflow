@@ -2,6 +2,7 @@
 
 import functools
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -269,3 +270,94 @@ def test_mmi_reuses_a_single_pgv_calculation(requested: list[IM]) -> None:
     assert all(variable.chunks is not None for variable in mmi.data_vars.values())
     expected = ims.worden_mmi_from_pgv(pgv_function(waveform))
     xr.testing.assert_identical(mmi.compute(), expected.compute())
+
+
+def _write_waveforms(
+    path: Path, stations: list[str], dt: float, n_time: int = 1000, seed: int = 0
+) -> Path:
+    """Write a small waveform file, in cm/s^2, as `lf-to-xarray` and `hf-sim` do."""
+    rng = np.random.default_rng(seed)
+    xr.Dataset(
+        {
+            "waveform": (
+                ("component", "station", "time"),
+                rng.normal(scale=50.0, size=(3, len(stations), n_time)),
+            )
+        },
+        coords={
+            # Stored out of the workflow's component order.
+            "component": ["ver", "000", "090"],
+            "station": stations,
+            "time": np.arange(n_time) * dt,
+        },
+        attrs={"dt": dt, "units": "cm/s^2", "start_sec": 0.0},
+    ).to_netcdf(path)
+    return path
+
+
+def test_open_waveforms_reads_the_broadband_stations_in_order(tmp_path: Path) -> None:
+    """Stations are read in the order asked, the first copy of a repeat kept."""
+    ffp = _write_waveforms(tmp_path / "lf.h5", ["B", "A", "A", "C"], dt=0.01)
+    with xr.open_dataset(ffp) as raw:
+        expected = (
+            raw["waveform"].isel(station=[1, 0]).sel(component=["000", "090", "ver"])
+        )
+        expected = expected.values / 981.0
+
+    waveforms = im_calc.open_waveforms(ffp, np.array(["A", "B"]))
+
+    assert waveforms["station"].values.tolist() == ["A", "B"]
+    assert waveforms["component"].values.tolist() == ["000", "090", "ver"]
+    np.testing.assert_allclose(waveforms["waveform"].values, expected)
+
+
+def test_open_waveforms_rejects_a_file_missing_broadband_stations(
+    tmp_path: Path,
+) -> None:
+    ffp = _write_waveforms(tmp_path / "hf.h5", ["A"], dt=0.01)
+    with pytest.raises(ValueError, match="lacks 1 of the broadband's stations"):
+        im_calc.open_waveforms(ffp, np.array(["A", "B"]))
+
+
+def test_band_ims_sit_under_the_broadband_on_its_axes(tmp_path: Path) -> None:
+    """LF and HF IMs are children of the broadband's, sharing its axes.
+
+    FAS is NaN above each file's Nyquist frequency.
+    """
+    stations = ["A", "B"]
+    broadband = im_calc.open_waveforms(
+        _write_waveforms(tmp_path / "bb.h5", stations, dt=0.005, n_time=2000)
+    )
+    low_frequency = im_calc.open_waveforms(
+        _write_waveforms(tmp_path / "lf.h5", ["B", "A"], dt=0.05, n_time=200, seed=1),
+        broadband.station.values,
+    )
+    requested = [IM.PGA, IM.pSA, IM.FAS, IM.MMI]
+    periods = np.array([0.1, 1.0])
+    # LF's Nyquist frequency is 10 Hz.
+    frequencies = np.array([1.0, 5.0, 20.0, 50.0])
+
+    results = im_calc.calculate_band_ims(
+        broadband, "bb", requested, periods, frequencies
+    ) | im_calc.calculate_band_ims(low_frequency, "lf", requested, periods, frequencies)
+
+    assert set(results) == {str(im) for im in requested} | {
+        f"{im}/lf" for im in requested
+    }
+    dtree = im_calc.add_units(xr.DataTree.from_dict(results, nested=True)).compute()
+
+    lf_fas = dtree["FAS/lf"].dataset
+    assert lf_fas.attrs["band"] == "lf"
+    assert "low-frequency" in lf_fas.attrs["description"]
+    np.testing.assert_array_equal(lf_fas["frequency"].values, frequencies)
+    for variable in lf_fas.data_vars.values():
+        assert np.isfinite(variable.sel(frequency=[1.0, 5.0]).values).all()
+        assert np.isnan(variable.sel(frequency=[20.0, 50.0]).values).all()
+    for variable in dtree["FAS"].dataset.data_vars.values():
+        assert np.isfinite(variable.values).all()
+    assert dtree["PGA"].dataset.attrs["band"] == "bb"
+    # The LF file stores B first; its IMs follow the broadband's order.
+    assert dtree["pSA/lf"].dataset["station"].values.tolist() == stations
+    assert not np.allclose(
+        dtree["PGA/lf"].dataset["000"].values, dtree["PGA"].dataset["000"].values
+    )

@@ -19,6 +19,7 @@ def write_im_file(
     name: str,
     frequencies: tuple[float, ...] = (0.5, 1.0),
     supergrid_depth: tuple[float, ...] = (0.0, 0.0, 0.0),
+    bands: tuple[str, ...] = ("lf", "hf"),
 ) -> Path:
     """Write a small IM file in the `im-calc` layout."""
     n_stations = len(STATIONS)
@@ -39,8 +40,39 @@ def write_im_file(
     ) -> dict[str, tuple]:
         return {c: (dims, np.full(shape, value)) for c in SIMULATED_COMPONENTS}
 
+    band_values = {"lf": 0.1, "hf": 0.15}
+    band_nodes = {}
+    for band in bands:
+        value = band_values[band]
+        band_nodes |= {
+            f"PGA/{band}": xr.Dataset(
+                components((n_stations,), ("station",), value),
+                coords=station_coords,
+                attrs={"band": band},
+            ),
+            f"pSA/{band}": xr.Dataset(
+                components((n_stations, len(PERIODS)), ("station", "period"), value),
+                coords=station_coords | {"period": PERIODS},
+                attrs={"band": band},
+            ),
+            # im-calc pads FAS with NaN above the band's Nyquist frequency.
+            f"FAS/{band}": xr.Dataset(
+                {
+                    "eas": (
+                        ("station", "frequency"),
+                        np.array(
+                            [[value] + [np.nan] * (len(frequencies) - 1)] * n_stations
+                        ),
+                    )
+                },
+                coords=station_coords | {"frequency": list(frequencies)},
+                attrs={"band": band},
+            ),
+        }
+
     tree = xr.DataTree.from_dict(
-        {
+        band_nodes
+        | {
             "PGA": xr.Dataset(
                 components((n_stations,), ("station",), 0.2), coords=station_coords
             ),
@@ -108,7 +140,8 @@ def write_im_file(
                     "component": "geom",
                 },
             ),
-        }
+        },
+        nested=True,
     )
     tree.attrs = {
         "event": name,
@@ -137,7 +170,7 @@ def imdb_ffp(tmp_path: Path) -> Path:
         output_ffp,
         [
             write_im_file(tmp_path / "b.h5", "Beta"),
-            write_im_file(tmp_path / "a2.h5", "Alpha_R2", frequencies=(0.5,)),
+            write_im_file(tmp_path / "a2.h5", "Alpha_R2", frequencies=(0.5,), bands=()),
             write_im_file(
                 tmp_path / "a1.h5",
                 "Alpha_R1",
@@ -237,3 +270,41 @@ def test_rejects_repeated_realisation_names(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="realisation name"):
         create_imdb.create_imdb(tmp_path / "imdb.duckdb", im_ffps)
     assert not (tmp_path / "imdb.duckdb").exists()
+
+
+def test_stores_low_and_high_frequency_records_beside_the_broadband(
+    imdb_ffp: Path,
+) -> None:
+    with IMDB(imdb_ffp) as db:
+        kinds = db.get_records(rel_ids=["Beta"]).groupby("kind")["site_id"].nunique()
+        broadband = db.get_scalars(["PGA"], rel_ids=["Beta"], kind="simulated")
+        lf = db.get_scalars(["PGA"], rel_ids=["Beta"], kind="simulated_lf")
+        hf_psa = db.get_psa(rel_ids=["Beta"], kind="simulated_hf")
+        lf_fas = db.get_fas(rel_ids=["Beta"], kind="simulated_lf")
+    assert kinds.to_dict() == {
+        "simulated": len(STATIONS),
+        "simulated_lf": len(STATIONS),
+        "simulated_hf": len(STATIONS),
+        "gmm": len(STATIONS),
+    }
+    assert np.allclose(broadband["PGA"], 0.2)
+    assert np.allclose(lf["PGA"], 0.1)
+    assert np.allclose(hf_psa[["0.1", "1.0"]], 0.15)
+    assert np.allclose(lf_fas["0.5"], 0.1)
+    assert lf_fas["1.0"].isna().all()
+
+
+def test_omits_bands_the_im_file_lacks(imdb_ffp: Path) -> None:
+    with IMDB(imdb_ffp) as db:
+        kinds = set(db.get_records(rel_ids=["Alpha_R2"])["kind"])
+    assert kinds == {"simulated", "gmm"}
+
+
+def test_keeps_high_frequency_records_in_the_absorbing_layer(imdb_ffp: Path) -> None:
+    """The HF waveforms do not come from the solver, so its sponge leaves them alone."""
+    with IMDB(imdb_ffp) as db:
+        records = db.get_records(rel_ids=["Alpha_R1"])
+    sites_by_kind = records.groupby("kind")["site_id"].agg(set)
+    assert "0a1b2c3" not in sites_by_kind["simulated"]
+    assert "0a1b2c3" not in sites_by_kind["simulated_lf"]
+    assert "0a1b2c3" in sites_by_kind["simulated_hf"]

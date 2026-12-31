@@ -15,10 +15,14 @@ grouped into that event; any other realisation is the only one of its event.
 Outputs
 -------
 A DuckDB database in the [IMDB](https://github.com/ucgmsim/imdb) schema,
-holding a `simulated` record per station and component, and a `gmm` record
-per station, ground motion model and component for the empirical estimates.
-Simulated records are left out for stations inside the solver's absorbing
-layer, where the waveforms are not ground-motion predictions.
+holding a `simulated` record per station and component for the broadband
+waveforms, a `simulated_lf` and `simulated_hf` record per station and
+component for the low- and high-frequency waveforms (where the IM file has
+them), and a `gmm` record per station, ground motion model and component for
+the empirical estimates. Broadband and low-frequency records are left out for
+stations inside the solver's absorbing layer, where those waveforms are not
+ground-motion predictions; the high-frequency waveforms do not come from the
+solver, so are kept.
 
 Environment
 -----------
@@ -68,6 +72,19 @@ SITE_COLUMNS = {
 
 SUPERGRID_DEPTH = sw4.SUPERGRID_DEPTH_COORDINATES["SGDEPTH"]
 """The station coordinate holding penetration into the absorbing layer."""
+
+SIMULATED_BANDS = {
+    "bb": "simulated",
+    "lf": "simulated_lf",
+    "hf": "simulated_hf",
+}
+"""Map from the waveforms `im-calc` calculated IMs from (the IM file holds
+broadband IMs at `/{im}` and the others at `/{im}/{band}`) to the IMDB
+record kind."""
+
+SOLVER_BANDS = frozenset({"bb", "lf"})
+"""The waveforms that come from the solver, and so are not ground-motion
+predictions at stations inside its absorbing layer."""
 
 
 def event_name(realisation_name: str) -> str:
@@ -279,6 +296,7 @@ def simulated_records(
     stations: pd.Index,
     periods: npt.NDArray[np.float64],
     frequencies: npt.NDArray[np.float64],
+    band: str = "bb",
 ) -> Iterator[dict[str, Any]]:
     """Read the simulated intensity measures of a realisation.
 
@@ -294,6 +312,9 @@ def simulated_records(
         The database's periods, which pSA is placed on.
     frequencies : np.ndarray
         The database's frequencies, which FAS is placed on.
+    band : str, default "bb"
+        Which waveforms' intensity measures to read, a key of
+        `SIMULATED_BANDS`.
 
     Yields
     ------
@@ -302,7 +323,11 @@ def simulated_records(
     """
 
     def read(im: str) -> xr.Dataset:
-        return dtree[im].dataset.sel(station=stations) if im in dtree else xr.Dataset()
+        try:
+            node = dtree[im if band == "bb" else f"{im}/{band}"]
+        except KeyError:
+            return xr.Dataset()
+        return node.dataset.sel(station=stations)
 
     scalars = {im: read(im) for im in schema.SCALAR_IMS}
     psa = read("pSA").reindex(period=periods)
@@ -323,7 +348,7 @@ def simulated_records(
                     "rel_id": rel_id,
                     "site_id": stations,
                     "component": component,
-                    "kind": "simulated",
+                    "kind": SIMULATED_BANDS[band],
                 }
                 | scalar_values
             )
@@ -456,10 +481,14 @@ def create_imdb(
                     event_sites[event_id].update(stations.index[new_event_sites])
 
                 simulated = stations.index[~(stations[SUPERGRID_DEPTH] > 0)]
-                for records in simulated_records(
-                    dtree, rel_id, simulated, periods, frequencies
-                ):
-                    db.add_records(**records)
+                for band in SIMULATED_BANDS:
+                    band_stations = (
+                        simulated if band in SOLVER_BANDS else stations.index
+                    )
+                    for records in simulated_records(
+                        dtree, rel_id, band_stations, periods, frequencies, band
+                    ):
+                        db.add_records(**records)
                 for records in empirical_records(
                     dtree, rel_id, stations.index, periods, frequencies
                 ):
