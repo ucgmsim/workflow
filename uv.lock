@@ -3331,16 +3331,16 @@ wheels = [
 
 [[package]]
 name = "ucgmsim-imdb"
-version = "2026.10.1"
+version = "2026.12.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ibis-framework", extra = ["duckdb"] },
     { name = "numpy" },
     { name = "pandas" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/0d/cd5cddbf1a8421d287181160f21fc5509f2bfcbefbf6fef8a08d0b7b9bc4/ucgmsim_imdb-2026.10.1.tar.gz", hash = "sha256:6fc0edace7fd44cd41e815c0df0c8b4fc80794b9ce70aada01c0756f266dabfa", size = 130118, upload-time = "2026-10-27T22:35:56.045Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3e/6c/b767a855e310e9231b021abe107c0732a30c85766b460b69fa1c0c53881d/ucgmsim_imdb-2026.12.4.tar.gz", hash = "sha256:28e238fa741f9119d70a39c9a8df16f2bab5b2461df27004e01af54441319e96", size = 142072, upload-time = "2026-12-31T01:41:27.449Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/26/8e/9cbc8640fe943e205caf20164031f20a4231acdad6b03f664b9de90f9fa2/ucgmsim_imdb-2026.10.1-py3-none-any.whl", hash = "sha256:3c22b233fdfa0ec2c887667298ae0f3b0f49af2171bd1f1018815c8f17af8aee", size = 16545, upload-time = "2026-10-27T22:35:54.66Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/a1/51f0ce05e42632f1701b7e3d5b2ea6b377a2ede794674a795b67c26504d6/ucgmsim_imdb-2026.12.4-py3-none-any.whl", hash = "sha256:2f29345c4657ac90a8c9b9134925874cc1c212fb1f1700fd73e78e934edd3539", size = 20303, upload-time = "2026-12-31T01:41:26.454Z" },
 ]
 
 [[package]]
@@ -3476,7 +3476,7 @@ requires-dist = [
     { name = "typer" },
     { name = "types-geopandas", marker = "extra == 'types'" },
     { name = "ucgmsim-gmm", specifier = ">=2026.11.1" },
-    { name = "ucgmsim-imdb", specifier = ">=2026.10.1" },
+    { name = "ucgmsim-imdb", specifier = ">=2026.12.4" },
     { name = "ucgmsim-srf", specifier = ">=2026.10.2" },
     { name = "velocity-modelling", specifier = ">=2026.10.2" },
     { name = "xarray", extras = ["io"] },

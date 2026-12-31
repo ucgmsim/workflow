@@ -358,17 +358,23 @@ def test_im_calc(realisation: Path, work: Path) -> None:
     """Intensity measures for every station, all finite, with empirical estimates.
 
     Empirical estimates may be NaN outside a model's period range (im-calc
-    pads them onto the simulated period axis), but not everywhere.
+    pads them onto the simulated period axis), but not everywhere. LF and HF
+    FAS are NaN above their file's Nyquist frequency (im-calc pads them onto
+    the broadband's frequency axis), but not everywhere.
     """
-    require(work / "realisation.bb")
+    require(work / "realisation.bb", work / "realisation.lf", work / "realisation.hf")
     output = work / "intensity_measures.h5"
-    run("im-calc", realisation, work / "realisation.bb", output)
+    run(
+        "im-calc", realisation, work / "realisation.bb", output,
+        "--low-frequency", work / "realisation.lf",
+        "--high-frequency", work / "realisation.hf",
+    )  # fmt: skip
 
     intensity_measures = xr.open_datatree(output)
     found_stations: set[str] = set()
     for node in intensity_measures.subtree:
         for name, variable in node.dataset.data_vars.items():
-            if "/empirical/" in node.path:
+            if "/empirical/" in node.path or node.path in {"/FAS/lf", "/FAS/hf"}:
                 assert np.isfinite(variable.values).any(), (
                     f"{node.path}/{name} is all NaN"
                 )
@@ -381,6 +387,7 @@ def test_im_calc(realisation: Path, work: Path) -> None:
     assert found_stations >= set(STATIONS)
     # im-calc only warns when an empirical model fails, so check one ran.
     assert any("/empirical/" in node.path for node in intensity_measures.subtree)
+    assert {"lf", "hf"} <= set(intensity_measures["PGA"].children)
     assert intensity_measures.attrs["event_time"] == EVENT_TIME.isoformat()
 
 
@@ -393,7 +400,12 @@ def test_create_imdb(work: Path) -> None:
     with IMDB(output) as db:
         assert db.validate() == []
         assert set(db.get_sites().index) >= set(STATIONS)
-        assert set(db.get_records()["kind"]) == {"simulated", "gmm"}
+        assert set(db.get_records()["kind"]) == {
+            "simulated",
+            "simulated_lf",
+            "simulated_hf",
+            "gmm",
+        }
 
 
 def test_extract_subset(work: Path) -> None:

@@ -2,17 +2,25 @@
 
 Description
 -----------
-Calculate intensity measures from broadband waveform files.
+Calculate intensity measures from broadband waveform files and, optionally,
+from the low-frequency and high-frequency waveforms the broadband combines.
 
 Inputs
 ------
-A realisation file containing metadata configuration.
-
-Typically, this information comes from a stage like [NSHM To Realisation](#nshm-to-realisation).
+1. A realisation file containing metadata configuration. Typically, this
+   information comes from a stage like [NSHM To Realisation](#nshm-to-realisation).
+2. A broadband waveform file, from [Broadband Simulation](#broadband-simulation).
+3. Optionally, the low-frequency (`--low-frequency`) and high-frequency
+   (`--high-frequency`) waveform files the broadband was combined from.
 
 Outputs
 -------
-A CSV containing intensity measure summary statistics.
+An intensity measure file (HDF5 data tree). Each intensity measure is a group
+(e.g. `/pSA`) holding its values for the broadband waveforms. The group's `lf`
+and `hf` children (e.g. `/pSA/lf`) hold its values for the low- and
+high-frequency waveforms, at the broadband's stations and on its period and
+frequency axes; FAS is NaN above each waveform file's Nyquist frequency. The
+group's `empirical/<model>` children hold ground motion model estimates.
 
 Environment
 -----------
@@ -20,7 +28,7 @@ Can be run in the cybershake container. Can also be run from your own computer u
 
 Usage
 -----
-`im-calc [OPTIONS] REALISATION_FFP BROADBAND_SIMULATION_FFP OUTPUT_PATH`
+`im-calc [OPTIONS] REALISATION_FFP BROADBAND_SIMULATION_FFP OUTPUT_PATH [--low-frequency LF_FFP] [--high-frequency HF_FFP]`
 
 For More Help
 -------------
@@ -150,6 +158,16 @@ IM_UNITS = {
     IM.pSA: "g",
     IM.MMI: "1",
 }
+
+
+WAVEFORM_BANDS = {
+    "bb": "broadband",
+    "lf": "low-frequency",
+    "hf": "high-frequency",
+}
+"""The waveforms intensity measures are calculated from, recorded in each
+simulated node's `band` attribute. Broadband IMs are at `/{im}`, the others at
+`/{im}/{band}`."""
 
 
 EMPIRICAL_IM_NAMES = {
@@ -282,6 +300,8 @@ def add_units(dtree: xr.DataTree) -> xr.DataTree:
             data_var.attrs["units"] = IM_UNITS[name]
 
         description = IM_METADATA[name]
+        if band := dataset.attrs.get("band"):
+            description += f", of the {WAVEFORM_BANDS[band]} waveforms"
         dataset.attrs["description"] = description
         return dataset
 
@@ -763,6 +783,107 @@ def _calculate_simulated_ims(
     return results
 
 
+def open_waveforms(
+    waveform_ffp: Path, stations: npt.ArrayLike | None = None
+) -> xr.Dataset:
+    """Open a waveform file as accelerations (g), chunked for the IM kernels.
+
+    Parameters
+    ----------
+    waveform_ffp : Path
+        The waveform file (`lf-to-xarray`, `hf-sim` or `bb-sim` output).
+    stations : array-like, optional
+        The stations to read, in this order. The low- and high-frequency files
+        store stations in their own order, and may repeat one (the first is
+        kept, as in `bb-sim`). Defaults to every station, in file order.
+
+    Returns
+    -------
+    xr.Dataset
+        The waveforms, in g, with components in `Component` order.
+
+    Raises
+    ------
+    ValueError
+        If the file lacks any of `stations`.
+    """
+    waveforms = xr.open_dataset(waveform_ffp)
+    if stations is not None:
+        waveforms = waveforms.drop_duplicates("station", keep="first")
+        stations = np.asarray(stations)
+        missing = np.setdiff1d(stations, waveforms.station.values)
+        if missing.size:
+            raise ValueError(
+                f"{waveform_ffp} lacks {missing.size} of the broadband's stations,"
+                f" e.g. {missing[:5].tolist()}"
+            )
+        # Select on the lazy backend arrays before chunking, so each chunk
+        # reads only its own stations (see `bb-sim`).
+        waveforms = waveforms.sel(station=stations)
+    # Chunk over stations only: `component` and `time` must each be a single
+    # chunk because the IM kernels take them as core dimensions, and the
+    # file's own on-disk chunking may split either. Dask sizes the station
+    # chunks from its `array.chunk-size` config.
+    waveforms = waveforms.chunk({"component": -1, "time": -1, "station": "auto"})
+    # The IM kernels read components by position, so pin the stored order.
+    waveforms = waveforms.sel(component=list(Component))
+    if waveforms.attrs["units"] == "cm/s^2":
+        waveforms["waveform"] = waveforms["waveform"] / 981.0
+    return waveforms
+
+
+def calculate_band_ims(
+    waveforms: xr.Dataset,
+    band: str,
+    intensity_measures: Iterable[IM],
+    psa_periods: npt.NDArray[np.float64],
+    fas_frequencies: npt.NDArray[np.float64],
+) -> dict[str, xr.Dataset]:
+    """Calculate the simulated intensity measures of one set of waveforms.
+
+    Parameters
+    ----------
+    waveforms : xr.Dataset
+        The waveforms, from `open_waveforms`.
+    band : str
+        Which waveforms these are, a key of `WAVEFORM_BANDS`.
+    intensity_measures : iterable of IM
+        The intensity measures to calculate.
+    psa_periods : np.ndarray
+        The periods to calculate pSA at.
+    fas_frequencies : np.ndarray
+        The frequency axis of the IM file. FAS is calculated up to the
+        waveforms' Nyquist frequency and is NaN above it.
+
+    Returns
+    -------
+    dict
+        A map from data tree path (`{im}` for the broadband, `{im}/{band}`
+        otherwise) to that intensity measure.
+    """
+    dt = waveforms.attrs["dt"]
+    nyquist_frequency = 1 / (2 * dt)
+    band_frequencies = fas_frequencies[fas_frequencies <= nyquist_frequency]
+    # Leave the station metadata to `add_station_parameters`, which takes it
+    # from the broadband for every node.
+    waveform = waveforms["waveform"].reset_coords(drop=True)
+    results = _calculate_simulated_ims(
+        waveform,
+        intensity_measures,
+        _im_function_map(dt, psa_periods, band_frequencies),
+    )
+
+    band_results = {}
+    for im_name, dataset in results.items():
+        if "frequency" in dataset.dims:
+            # A child node must share its parent's frequency axis.
+            dataset = dataset.reindex(frequency=fas_frequencies)
+        dataset.attrs["band"] = band
+        path = str(im_name) if band == "bb" else f"{im_name}/{band}"
+        band_results[path] = dataset
+    return band_results
+
+
 @cli.from_docstring(app)
 def calculate_intensity_measures(
     realisation_ffp: Annotated[
@@ -775,6 +896,14 @@ def calculate_intensity_measures(
     simulated_stations: Annotated[bool, typer.Option()] = True,
     override_ims: Annotated[list[IM] | None, typer.Option("-i", "--im")] = None,
     empirical: Annotated[bool, typer.Option()] = True,
+    low_frequency_ffp: Annotated[
+        Path | None,
+        typer.Option("--low-frequency", exists=True, dir_okay=False),
+    ] = None,
+    high_frequency_ffp: Annotated[
+        Path | None,
+        typer.Option("--high-frequency", exists=True, dir_okay=False),
+    ] = None,
 ) -> None:
     """Calculate intensity measures for simulation data.
 
@@ -794,6 +923,14 @@ def calculate_intensity_measures(
     empirical : bool, default True
         If passed, additionally estimate intensity measures from the ground
         motion models in the realisation file.
+    low_frequency_ffp : Path, optional
+        Path to the low-frequency waveforms the broadband was combined from
+        (`lf-to-xarray` output). If given, their intensity measures are
+        stored at `/{im}/lf`, for the broadband's stations.
+    high_frequency_ffp : Path, optional
+        Path to the high-frequency waveforms the broadband was combined from
+        (`hf-sim` output). If given, their intensity measures are stored at
+        `/{im}/hf`, for the broadband's stations.
     """
     metadata = RealisationMetadata.read_from_realisation(realisation_ffp)
     intensity_measure_parameters = (
@@ -806,18 +943,8 @@ def calculate_intensity_measures(
     rup_prop_config = RupturePropagationConfig.read_from_realisation(realisation_ffp)
     magnitudes = Magnitudes.read_from_realisation(realisation_ffp)
 
-    # Chunk over stations only: `component` and `time` must each be a single
-    # chunk because the IM kernels take them as core dimensions, and the
-    # file's own on-disk chunking may split either. Dask sizes the station
-    # chunks from its `array.chunk-size` config.
-    broadband = xr.open_dataset(broadband_simulation_ffp).chunk(
-        {"component": -1, "time": -1, "station": "auto"}
-    )
-    # The IM kernels read components by position, so pin the stored order.
-    broadband = broadband.sel(component=list(Component))
+    broadband = open_waveforms(broadband_simulation_ffp)
     dt = broadband.attrs["dt"]
-    if broadband.attrs["units"] == "cm/s^2":
-        broadband["waveform"] = broadband["waveform"] / 981.0
 
     if not simulated_stations:
         broadband = broadband.isel(
@@ -835,8 +962,6 @@ def calculate_intensity_measures(
     fas_frequencies = intensity_measure_parameters.fas_frequencies
     fas_frequencies = fas_frequencies[fas_frequencies <= nyquist_frequency]
 
-    im_function_map = _im_function_map(dt, psa_periods, fas_frequencies)
-
     hypocentre = locate_hypocentre(source_geometries, rup_prop_config)
     distances = calculate_distances(source_geometries, hypocentre, broadband)
     rakes = Rakes.read_from_realisation(realisation_ffp)
@@ -844,9 +969,18 @@ def calculate_intensity_measures(
         source_geometries, magnitudes, rakes, hypocentre
     )
 
-    im_results: dict[str, xr.Dataset] = _calculate_simulated_ims(
-        broadband.waveform, intensity_measures, im_function_map
+    im_results = calculate_band_ims(
+        broadband, "bb", intensity_measures, psa_periods, fas_frequencies
     )
+    for band, waveform_ffp in (("lf", low_frequency_ffp), ("hf", high_frequency_ffp)):
+        if waveform_ffp is not None:
+            im_results |= calculate_band_ims(
+                open_waveforms(waveform_ffp, broadband.station.values),
+                band,
+                intensity_measures,
+                psa_periods,
+                fas_frequencies,
+            )
 
     attributes = {
         "hypo_lat": hypocentre[0],
