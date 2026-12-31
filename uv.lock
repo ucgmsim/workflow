@@ -873,11 +873,15 @@ wheels = [
 
 [[package]]
 name = "hf-simulation"
-version = "2026.12.3.dev40+g3748694ce"
-source = { git = "https://github.com/ucgmsim/high-frequency.git?rev=3748694ce581388808d3c82dd95448568cd980bb#3748694ce581388808d3c82dd95448568cd980bb" }
+version = "2026.12.3"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pyproj" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d8/8b/ab1ace3054f384f9d5cde23de4f27e6a10eaf754478dfa642e08c4efb176/hf_simulation-2026.12.3.tar.gz", hash = "sha256:1da5242bdb76bbacbf9dba2afd30479f9101b5bfd5623436878c12dab770a5b9", size = 1421563, upload-time = "2026-12-31T01:08:00.702Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/08/85/502cb166a20587faed82e7128ef906467d35ec61fdcba4e2a0eae9f3799b/hf_simulation-2026.12.3-py3-none-any.whl", hash = "sha256:c667f69a3a709d59103c07a743781f2fb7f3502810787e1772065a1e1e11eab1", size = 32656, upload-time = "2026-12-31T01:07:59.582Z" },
 ]
 
 [[package]]
@@ -3440,7 +3444,7 @@ requires-dist = [
     { name = "deptry", marker = "extra == 'dev'" },
     { name = "duckdb", specifier = "<2" },
     { name = "h5py", specifier = ">=3.15.1" },
-    { name = "hf-simulation", git = "https://github.com/ucgmsim/high-frequency.git?rev=3748694ce581388808d3c82dd95448568cd980bb" },
+    { name = "hf-simulation", specifier = ">=2026.12.3" },
     { name = "hypothesis", extras = ["numpy"], marker = "extra == 'test'", specifier = ">=6.0.0" },
     { name = "im-calculation", specifier = ">=2026.12.3" },
     { name = "npdlint", marker = "extra == 'dev'" },
