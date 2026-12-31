@@ -12,10 +12,12 @@ from typer.testing import CliRunner
 from source_modelling import sources, srf
 from source_modelling.srf import SrfFile
 from workflow import defaults, realisations
+from workflow.realisations import HFVelocityModel1D
 from workflow.scripts.generate_stoch import (
     _box_average_matrix,
     app,
     convert_srf_to_stoch,
+    point_moments,
     stoch_resolution,
 )
 from workflow.scripts.hf_sim import read_stoch
@@ -29,6 +31,8 @@ DT = 0.1
 
 STRESS_DROP = 50.0
 
+HF_MODEL = HFVelocityModel1D.read_from_defaults(defaults.DefaultsVersion.v26_7_1Hz)
+
 
 def convert(
     srf_file: SrfFile,
@@ -39,12 +43,17 @@ def convert(
     """Convert an SRF whose planes share one stress parameter."""
     return convert_srf_to_stoch(
         srf_file.header,
-        srf_file.points,
+        with_moment(srf_file),
         dx,
         dy,
         [stress_drop_bars] * len(srf_file.header),
         None,
     )
+
+
+def with_moment(srf_file: SrfFile) -> pd.DataFrame:
+    """The points of an SRF, with the moment `generate-stoch` gives each."""
+    return srf_file.points.assign(moment=point_moments(srf_file.points, HF_MODEL))
 
 
 def planes(stoch: xr.DataTree) -> list[xr.Dataset]:
@@ -138,8 +147,13 @@ def fine_moment(srf_file: SrfFile, i: int) -> float:
 def assert_moment_preserved(
     srf_file: SrfFile, stoch: xr.DataTree, rel: float = 1e-5
 ) -> None:
-    """Each stoch plane has the same slip x area as its SRF plane."""
+    """Each stoch plane has the same moment, and slip x area, as its SRF plane."""
     cell_area = stoch.attrs["dx"] * stoch.attrs["dy"]
+    moments = with_moment(srf_file)["moment"].to_numpy()
+    ends = (srf_file.header["nstk"] * srf_file.header["ndip"]).cumsum()[:-1]
+    assert [float(plane.moment.sum()) for plane in planes(stoch)] == pytest.approx(
+        [moment.sum() for moment in np.split(moments, ends.to_numpy())], rel=rel
+    )
     assert len(planes(stoch)) == len(srf_file.header)
     for i, plane in enumerate(planes(stoch)):
         coarse_moment = float(plane.slip.values.sum()) * cell_area
@@ -267,6 +281,83 @@ def test_convert_srf_to_stoch_preserves_moment(
     assert_moment_preserved(synthetic_srf, convert(synthetic_srf, dx, dy))
 
 
+def test_point_moments_use_the_ruptures_own_rock(synthetic_srf: SrfFile) -> None:
+    """A version 2.0 SRF's shear speed and density give the moment, not the 1D model's."""
+    points = synthetic_srf.points.assign(vs=3e5, den=2.7)  # 24.3 GPa
+    # slip in cm, over 1e6 cm^2 (100 m^2)
+    np.testing.assert_allclose(
+        point_moments(points, HF_MODEL), 24.3e9 * points["slip"] / 100 * 100
+    )
+
+
+def test_point_moments_take_the_hf_codes_layer_without_rock(
+    synthetic_srf: SrfFile,
+) -> None:
+    """A point on an interface is in the layer above it, and one below the Moho is in the
+    first layer at the Moho speed."""
+    model = dataclasses.replace(
+        HF_MODEL,
+        model=pd.DataFrame(
+            {
+                "thickness": [1.0, 2.0, 5.0, 0.0],
+                "Vs": [1.0, 2.0, 4.0, 5.0],
+                "rho": [2.0, 2.5, 3.0, 3.5],
+            }
+        ),
+        vs_moho=4.0,
+    )
+    points = synthetic_srf.points.iloc[:5].assign(
+        dep=[0.5, 1.0, 1.001, 3.5, 50.0], slip=100.0, area=1e4
+    )
+    # 1 m of slip over 1 m^2, so the moment is the rigidity.
+    np.testing.assert_allclose(
+        point_moments(points, model), [2e9, 2e9, 10e9, 48e9, 48e9]
+    )
+
+
+def test_convert_srf_to_stoch_moment_follows_rigidity(synthetic_srf: SrfFile) -> None:
+    """Stiffer rock raises a cell's moment and leaves its slip, rake and rise alone."""
+    soft = convert(synthetic_srf, 2.0, 2.0)
+    synthetic_srf.points = synthetic_srf.points.assign(vs=3e5, den=2.7)
+    rock = convert(synthetic_srf, 2.0, 2.0)
+    synthetic_srf.points["den"] *= 2
+    dense = convert(synthetic_srf, 2.0, 2.0)
+    for a, b, c in zip(planes(soft), planes(rock), planes(dense), strict=True):
+        np.testing.assert_allclose(c.moment, 2 * b.moment, rtol=1e-6)
+        for other in (a, c):
+            assert other.attrs == b.attrs
+            xr.testing.assert_identical(
+                other.drop_vars("moment"), b.drop_vars("moment")
+            )
+
+
+def test_convert_srf_to_stoch_checks_the_total_moment(synthetic_srf: SrfFile) -> None:
+    """Points the planes do not cover would lose their moment, so they are an error."""
+    points = with_moment(synthetic_srf)
+    extra = pd.concat([points, points.iloc[-1:]])
+    with pytest.raises(ValueError, match="total moment"):
+        convert_srf_to_stoch(
+            synthetic_srf.header, extra, 2.0, 2.0, [STRESS_DROP] * 2, None
+        )
+
+
+def test_convert_srf_to_stoch_checks_each_planes_moment(
+    synthetic_srf: SrfFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Moment moved from one plane to another is an error, though the total is right."""
+    first, second = (
+        float(p.moment.sum()) for p in planes(convert(synthetic_srf, 2.0, 2.0))
+    )
+    # One kernel along strike then one down dip for each plane.
+    scales = iter([1.1, 1.0, 1.0 - 0.1 * first / second, 1.0])
+    monkeypatch.setattr(
+        "workflow.scripts.generate_stoch._box_average_matrix",
+        lambda *args, **kwargs: _box_average_matrix(*args, **kwargs) * next(scales),
+    )
+    with pytest.raises(ValueError, match="plane 0's moment"):
+        convert(synthetic_srf, 2.0, 2.0)
+
+
 def test_convert_srf_to_stoch_stress_drop_follows_subfault_depth(
     synthetic_srf: SrfFile,
 ) -> None:
@@ -292,7 +383,7 @@ def test_convert_srf_to_stoch_gives_each_plane_its_source(
     profile = {"depth_km": [0.0, 10.0], "values": [10.0, 110.0]}
     stoch_file = convert_srf_to_stoch(
         synthetic_srf.header,
-        synthetic_srf.points,
+        with_moment(synthetic_srf),
         0.5,
         0.5,
         [profile, 50.0],

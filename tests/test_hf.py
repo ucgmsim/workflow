@@ -152,7 +152,7 @@ def _write_stoch(
         f"plane_{i}": xr.Dataset(
             {
                 name: (("dip", "strike"), rng.uniform(1, 100, shape).astype(np.float32))
-                for name in ("slip", "rise_time", "rupture_time", "stress_drop")
+                for name in ("moment", "rise_time", "rupture_time", "stress_drop")
             },
             attrs={
                 "longitude": 172.0 + i,
@@ -196,7 +196,7 @@ def test_read_stoch_matches_the_engine_that_wrote_the_file(tmp_path: Path) -> No
     points = pd.DataFrame(
         {
             name: rng.uniform(1, 100, 12 * 8)
-            for name in ("slip", "rake", "rise", "tinit")
+            for name in ("slip", "rake", "rise", "tinit", "moment")
         }
     )
     stoch = generate_stoch.convert_srf_to_stoch(
@@ -254,13 +254,26 @@ def test_build_slip_model_reads_every_grid_from_the_stoch_file(tmp_path: Path) -
         assert segment["subfault_length_km"] == 1.25
         assert segment["subfault_width_km"] == 1.5
         for keyword, name in [
-            ("slip", "slip"),
+            ("moment_n_m", "moment"),
             ("rise_time_s", "rise_time"),
             ("rupture_time_s", "rupture_time"),
             ("stress_drop_bars", "stress_drop"),
         ]:
             assert segment[keyword].dtype == np.float32
             np.testing.assert_array_equal(segment[keyword], plane[name].values)
+
+
+def test_build_slip_model_rejects_a_stoch_file_without_moment(tmp_path: Path) -> None:
+    """An older file holds only slip, whose moment depends on rigidity it does not have."""
+    stoch_ffp = tmp_path / "stoch.h5"
+    planes = _write_stoch(stoch_ffp, ["crustal", "crustal"])
+    old = {name: plane.rename(moment="slip") for name, plane in planes.items()}
+    xr.DataTree.from_dict(
+        {"/": xr.Dataset(attrs={"dx": 1.25, "dy": 1.5}), **old}
+    ).to_netcdf(stoch_ffp, engine="h5netcdf")
+
+    with pytest.raises(ValueError, match="Regenerate it with generate-stoch"):
+        hf_sim._build_slip_model(stoch_ffp, RUPTURE_VELOCITIES, 0.1)
 
 
 @pytest.mark.usefixtures("recorded_segments")
@@ -322,7 +335,7 @@ def test_simulate_chunk_passes_each_station_its_own_kappa_and_q() -> None:
         subfault_width_km=1.5,
         hypocentre_along_strike_km=0.0,
         hypocentre_down_dip_km=1.5,
-        slip=np.full((3, 4), 50.0, np.float32),
+        moment_n_m=np.full((3, 4), 3e16, np.float32),
         rise_time_s=np.full((3, 4), 0.5, np.float32),
         rupture_time_s=np.zeros((3, 4), np.float32),
         stress_drop_bars=np.full((3, 4), 50.0, np.float32),
